@@ -1,4 +1,5 @@
 import { supabase } from '../lib/supabase';
+import { normalizeCategoryFields, normalizeCategoryLabel } from '../utils/categoryLabels';
 import { Transaction, Budget, DashboardData, BudgetOneClickStatus, IncomeInsert, ExpenseInsert, TransactionType } from '../types';
 
 // 환경 변수로 Mock 사용 여부 강제 제어 가능
@@ -35,7 +36,7 @@ export const getBudgets = async (): Promise<Budget[]> => {
     
     // 마이그레이션 중복 방지를 위한 데이터 덮어쓰기(Deduplication) 로직
     const uniqueBudgetsMap = new Map();
-    data.forEach(item => {
+    data.map(normalizeCategoryFields).forEach(item => {
       const key = `${item.category}-${item.subCategory}`;
       if (!uniqueBudgetsMap.has(key)) {
         uniqueBudgetsMap.set(key, item);
@@ -60,16 +61,16 @@ export const getTransactions = async (): Promise<Transaction[]> => {
     if (incError) throw incError;
 
     const formattedExpenses = (expenses || []).map(e => ({
-      ...e,
+      ...normalizeCategoryFields(e),
       type: '지출' as const,
-      subCategory: e.subCategory,
+      subCategory: normalizeCategoryLabel(e.subCategory),
       content: e.memo || '' // Ensure content exists
     }));
 
     const formattedIncomes = (incomes || []).map(i => ({
-      ...i,
+      ...normalizeCategoryFields(i),
       type: '수입' as const,
-      subCategory: i.subCategory,
+      subCategory: normalizeCategoryLabel(i.subCategory),
       content: i.memo || '' // Ensure content exists
     }));
 
@@ -91,7 +92,7 @@ export const appendIncome = async (dataArray: IncomeInsert[]) => {
   if (USE_MOCK) return;
 
   try {
-    const { error } = await supabase.from('incomes').insert(dataArray);
+    const { error } = await supabase.from('incomes').insert(dataArray.map(normalizeCategoryFields));
     if (error) throw error;
   } catch (error) {
     console.error('API Error (appendIncome):', error);
@@ -118,7 +119,7 @@ export const getBudgetOneClickStatus = async (month: string, category: string): 
       .from('incomes')
       .select('batch_id, amount, memo, source')
       .eq('month', month)
-      .eq('category', category)
+      .eq('category', normalizeCategoryLabel(category))
       .eq('source', 'budget_one_click');
     if (error) throw error;
 
@@ -160,7 +161,7 @@ export const createBudgetOneClick = async (input: Omit<IncomeInsert, 'source' | 
     const { error } = await supabase.rpc('create_budget_one_click', {
       p_month: input.month,
       p_date: input.date,
-      p_category: input.category,
+      p_category: normalizeCategoryLabel(input.category),
       p_batch_id: batchId
     });
     if (error) throw error;
@@ -191,7 +192,7 @@ export const appendExpense = async (dataArray: ExpenseInsert[]) => {
   if (USE_MOCK) return;
 
   try {
-    const { error } = await supabase.from('expenses').insert(dataArray);
+    const { error } = await supabase.from('expenses').insert(dataArray.map(normalizeCategoryFields));
     if (error) throw error;
   } catch (error) {
     console.error('API Error (appendExpense):', error);
@@ -236,7 +237,8 @@ export const deleteTransaction = async (id: string, type: TransactionType) => {
   }
 };
 
-export const updateTransaction = async (transaction: Transaction) => {
+export const updateTransaction = async (input: Transaction) => {
+  const transaction = normalizeCategoryFields(input);
   if (USE_MOCK) {
     const data = getMockData().map(t => t.id === transaction.id ? transaction : t);
     saveMockData(data);
@@ -279,8 +281,8 @@ export const getDashboard = async (): Promise<DashboardData> => {
     if (incError) throw incError;
     
     const all = [
-      ...(expenses || []).map(e => ({ ...e, type: '지출' })),
-      ...(incomes || []).map(i => ({ ...i, type: '수입' }))
+      ...(expenses || []).map(e => ({ ...normalizeCategoryFields(e), type: '지출' })),
+      ...(incomes || []).map(i => ({ ...normalizeCategoryFields(i), type: '수입' }))
     ];
 
     const dashboard: DashboardData = {};
@@ -307,7 +309,7 @@ export const getDashboard = async (): Promise<DashboardData> => {
         }
 
         const catData = dashboard[mKey][t.category];
-        const subCatName = t.subCategory || t.subCategory || '기타';
+        const subCatName = t.subCategory || '기타';
         let subItem = catData.items.find(item => item.name === subCatName);
         if (!subItem) {
           subItem = { name: subCatName, income: 0, expense: 0, balance: 0 };
