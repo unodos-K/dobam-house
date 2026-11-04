@@ -51,7 +51,7 @@ export default function BudgetPage() {
   const handleCopy = async (e: React.MouseEvent, text: string) => {
     e.stopPropagation(); // 아코디언 토글 방지
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(text.replace(/\D/g, ''));
       showToast('계좌번호가 복사되었습니다!');
     } catch (err) {
       console.error('Failed to copy text', err);
@@ -101,7 +101,7 @@ export default function BudgetPage() {
 
   // 차트용 데이터 및 아코디언용 그룹화 가공
   // 1. 고정된 8개 카테고리 초기화
-  const FIXED_CATEGORIES = ['교통비', '공과금', '생활비', '헌금', '남편 용돈', '아내 용돈', '예비비', '주거비'];
+  const FIXED_CATEGORIES = ['교통비', '공과금', '생활비', '곳간', '남편 용돈', '아내 용돈', '예비비', '주거비'];
   
   const groupedData: GroupedBudget[] = FIXED_CATEGORIES.map(cat => ({
     category: cat,
@@ -113,7 +113,9 @@ export default function BudgetPage() {
   }));
   
   budgets.forEach(curr => {
-    const existing = groupedData.find(item => item.category === curr.category);
+    // 기존 헌금 데이터도 변경된 분류명으로 함께 집계합니다.
+    const category = curr.category === '헌금' ? '곳간' : curr.category;
+    const existing = groupedData.find(item => item.category === category);
     if (existing) {
       existing.totalAmount += curr.amount;
       existing.items.push(curr);
@@ -122,7 +124,7 @@ export default function BudgetPage() {
     } else {
       // 8개 항목에 속하지 않는 예외 카테고리가 있을 경우 추가 (안전 장치)
       groupedData.push({
-        category: curr.category,
+        category,
         bank: curr.bank,
         account: curr.account,
         totalAmount: curr.amount,
