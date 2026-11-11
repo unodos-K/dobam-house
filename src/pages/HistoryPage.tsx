@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { getDashboard } from '../services/api';
 import { DashboardData, DashboardCategory } from '../types';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -47,10 +48,6 @@ export default function HistoryPage() {
     return <DataLoadError onRetry={loadData} isRetrying={loading} />;
   }
 
-  if (!data || Object.keys(data).length === 0) {
-    return <div className="p-4 pt-8 text-center text-text-light">표시할 데이터가 없습니다.</div>;
-  }
-
   // 1. 누적 데이터 계산 (1월부터 현재 선택된 월까지 합산)
   const getCumulativeData = (): Record<string, DashboardCategory> => {
     const result: Record<string, DashboardCategory> = {};
@@ -58,7 +55,7 @@ export default function HistoryPage() {
     
     for (let m = 1; m <= maxMonth; m++) {
       const monthStr = m.toString();
-      const monthData = data[monthStr];
+      const monthData = data?.[monthStr];
       if (!monthData) continue;
       
       for (const catName of Object.keys(monthData)) {
@@ -87,15 +84,33 @@ export default function HistoryPage() {
   };
 
   // 렌더링에 사용할 데이터 (이번 달 vs 누적)
-  const displayData = viewMode === 'cumulative' ? getCumulativeData() : (data[currentMonth] || {});
+  const displayData = viewMode === 'cumulative' ? getCumulativeData() : (data?.[currentMonth] || {});
   const categoriesList = ['교통비', '생활비', '예비비'];
+  const hasDisplayData = categoriesList.some(category => displayData[category]);
 
   // 카드 렌더러 (이번달 / 누적 뷰용)
   const renderCardsView = () => (
     <div className="space-y-5">
+      {!hasDisplayData && (
+        <div role="status" className="bg-white rounded-2xl border border-gray-100 p-5 text-center shadow-sm">
+          <p className="font-bold text-gray-800">
+            {viewMode === 'month' ? `${currentMonth}월에` : `1월~${currentMonth}월에`} 등록된 수입·지출이 아직 없어요
+          </p>
+          <p className="mt-2 text-sm text-gray-500 break-keep">
+            내역을 입력하면 아래에 표시돼요. ‘—’는 등록된 내역이 없다는 뜻이며, 설정된 예산 금액은 예산 탭에서 확인할 수 있어요.
+          </p>
+          <div className="mt-4 flex justify-center gap-2">
+            <Link to="/input-income" className="rounded-xl bg-blue-50 px-4 py-2.5 text-sm font-bold text-blue-600 hover:bg-blue-100">
+              수입 입력
+            </Link>
+            <Link to="/input-expense" className="rounded-xl bg-red-50 px-4 py-2.5 text-sm font-bold text-red-600 hover:bg-red-100">
+              지출 입력
+            </Link>
+          </div>
+        </div>
+      )}
       {categoriesList.map((category) => {
         const catData = displayData[category];
-        if (!catData) return null;
 
         return (
           <div key={category} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -111,45 +126,49 @@ export default function HistoryPage() {
               <div className="grid grid-cols-3 gap-2">
                 <div className="bg-white p-2.5 rounded-xl border border-gray-100 text-center shadow-[0_2px_4px_rgba(0,0,0,0.02)]">
                   <p className="text-[10px] text-gray-500 font-semibold mb-1">수입/예산</p>
-                  <p className="text-[13px] font-bold text-blue-500 truncate">{catData.totalIncome.toLocaleString()}</p>
+                  <p className={`text-[13px] font-bold truncate ${catData ? 'text-blue-500' : 'text-gray-400'}`}>{catData?.totalIncome.toLocaleString() ?? '—'}</p>
                 </div>
                 <div className="bg-white p-2.5 rounded-xl border border-gray-100 text-center shadow-[0_2px_4px_rgba(0,0,0,0.02)]">
                   <p className="text-[10px] text-gray-500 font-semibold mb-1">지출</p>
-                  <p className="text-[13px] font-bold text-red-500 truncate">{catData.totalExpense.toLocaleString()}</p>
+                  <p className={`text-[13px] font-bold truncate ${catData ? 'text-red-500' : 'text-gray-400'}`}>{catData?.totalExpense.toLocaleString() ?? '—'}</p>
                 </div>
-                <div className={`p-2.5 rounded-xl border text-center shadow-[0_2px_4px_rgba(0,0,0,0.02)] ${catData.balance >= 0 ? 'bg-green-50/50 border-green-100' : 'bg-red-50/50 border-red-100'}`}>
+                <div className={`p-2.5 rounded-xl border text-center shadow-[0_2px_4px_rgba(0,0,0,0.02)] ${!catData ? 'bg-gray-50 border-gray-100' : catData.balance >= 0 ? 'bg-green-50/50 border-green-100' : 'bg-red-50/50 border-red-100'}`}>
                   <p className="text-[10px] text-gray-600 font-semibold mb-1">잔액</p>
-                  <p className={`text-[13px] font-bold truncate ${catData.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                    {catData.balance.toLocaleString()}
+                  <p className={`text-[13px] font-bold truncate ${!catData ? 'text-gray-400' : catData.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                    {catData?.balance.toLocaleString() ?? '—'}
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* 세부 내역 표 */}
-            <div className="p-4 space-y-0.5">
-              <div className="flex justify-between items-center text-[10px] text-gray-400 font-semibold mb-2 px-1 text-center">
-                <span className="w-[70px]">항목</span>
-                <div className="flex gap-1 flex-1 justify-center">
-                  <span className="flex-1">수입</span>
-                  <span className="flex-1">지출</span>
-                  <span className="flex-1">잔액</span>
-                </div>
-              </div>
-              
-              {catData.items.map((item, idx) => (
-                <div key={idx} className="flex justify-between items-center text-xs py-1.5 px-1 rounded hover:bg-gray-50 transition-colors text-center">
-                  <span className="font-medium text-gray-700 w-[70px] whitespace-normal break-keep">{item.name.replace(/☑/g, '').trim()}</span>
-                  <div className="flex gap-1 flex-1 justify-center font-medium">
-                    <span className="text-blue-500 flex-1 whitespace-nowrap">{item.income === 0 ? '-' : item.income.toLocaleString()}</span>
-                    <span className="text-red-500 flex-1 whitespace-nowrap">{item.expense === 0 ? '-' : item.expense.toLocaleString()}</span>
-                    <span className={`flex-1 whitespace-nowrap ${item.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                      {item.balance === 0 ? '-' : item.balance.toLocaleString()}
-                    </span>
+            {/* 등록된 내역이 없으면 빈 표 대신 안내를 표시 */}
+            {!catData || catData.items.length === 0 ? (
+              <p className="p-4 text-center text-xs text-gray-500">아직 등록된 내역이 없어요.</p>
+            ) : (
+              <div className="p-4 space-y-0.5">
+                <div className="flex justify-between items-center text-[10px] text-gray-400 font-semibold mb-2 px-1 text-center">
+                  <span className="w-[70px]">항목</span>
+                  <div className="flex gap-1 flex-1 justify-center">
+                    <span className="flex-1">수입</span>
+                    <span className="flex-1">지출</span>
+                    <span className="flex-1">잔액</span>
                   </div>
                 </div>
-              ))}
-            </div>
+              
+                {catData.items.map((item, idx) => (
+                  <div key={idx} className="flex justify-between items-center text-xs py-1.5 px-1 rounded hover:bg-gray-50 transition-colors text-center">
+                    <span className="font-medium text-gray-700 w-[70px] whitespace-normal break-keep">{item.name.replace(/☑/g, '').trim()}</span>
+                    <div className="flex gap-1 flex-1 justify-center font-medium">
+                      <span className="text-blue-500 flex-1 whitespace-nowrap">{item.income === 0 ? '-' : item.income.toLocaleString()}</span>
+                      <span className="text-red-500 flex-1 whitespace-nowrap">{item.expense === 0 ? '-' : item.expense.toLocaleString()}</span>
+                      <span className={`flex-1 whitespace-nowrap ${item.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                        {item.balance === 0 ? '-' : item.balance.toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         );
       })}
@@ -168,7 +187,7 @@ export default function HistoryPage() {
           const monthData = data?.[m];
           
           if (monthData) {
-            Object.values(monthData).forEach((cat: any) => {
+            Object.values(monthData).forEach(cat => {
               totalIncome += cat.totalIncome;
               totalExpense += cat.totalExpense;
             });
