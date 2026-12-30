@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { getBudgets } from '../services/api';
 import { saveSharedPlan } from '../services/sharedPlans';
@@ -19,14 +19,23 @@ const total = (items: Budget[]) => items.reduce((sum, item) => sum + item.amount
 export default function PlanEditor({ year, plan, legacy, onSaved, onCancel }: Props) {
   const [items, setItems] = useState(plan.revision ? plan.items : legacy);
   const [previous, setPrevious] = useState<Budget[]>();
+  const newIndex = useRef(-1);
+  const pendingName = useRef<HTMLInputElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const dirty = items !== (plan.revision ? plan.items : legacy);
   const monthly = total(items);
   const diff = monthly - total(previous || []);
 
   useEffect(() => {
     getBudgets(year - 1).then(setPrevious).catch(() => setError('전년도 예산을 불러오지 못했습니다.'));
   }, [year]);
+
+  useEffect(() => {
+    pendingName.current?.focus();
+    pendingName.current = null;
+    newIndex.current = -1;
+  }, [items]);
 
   const update = (index: number, change: Partial<Budget>) =>
     setItems(rows => rows.map((row, i) => i === index ? { ...row, ...change } : row));
@@ -72,11 +81,11 @@ export default function PlanEditor({ year, plan, legacy, onSaved, onCancel }: Pr
   };
 
   return (
-    <div className="mx-auto max-w-[480px] px-4 pb-28">
+    <div data-dirty={dirty} className="mx-auto max-w-[480px] px-4 pb-44">
       <header className="sticky top-0 z-30 bg-[#f8f9fa] pb-3 pt-6">
         <div className="flex items-center justify-between">
           <h1 className="text-xl font-bold">{year}년 예산 편성</h1>
-          <button disabled={saving} className="p-2 text-sm text-gray-600" onClick={onCancel}>취소</button>
+          <button disabled={saving} className="p-2 text-sm text-gray-600" onClick={() => { if (!dirty || window.confirm('수정한 예산을 저장하지 않고 닫으시겠습니까?')) onCancel(); }}>취소</button>
         </div>
         <div className="mt-2 rounded-2xl bg-[#40583c] p-4 text-white">
           <div className="flex justify-between text-sm"><span>매월 입금할 금액</span><b>{monthly.toLocaleString()}원</b></div>
@@ -116,26 +125,33 @@ export default function PlanEditor({ year, plan, legacy, onSaved, onCancel }: Pr
             {items.map((row, i) => row.category === category && (
               <div key={i} className="flex items-center gap-1">
                 <input className="min-w-0 flex-1 rounded-lg border bg-gray-50 p-2 text-sm" aria-label={`${category} 항목 이름`}
+                  ref={el => { if (i === newIndex.current) pendingName.current = el; }}
                   maxLength={80} placeholder="항목 이름" value={row.subCategory} onChange={e => update(i, { subCategory: e.target.value })} />
                 <input className="min-w-0 flex-1 rounded-lg border bg-gray-50 p-2 text-right text-sm" aria-label={`${category} ${row.subCategory} 월 예산`}
                   inputMode="numeric" placeholder="0" value={row.amount ? row.amount.toLocaleString('ko-KR') : ''}
                   onChange={e => update(i, { amount: Number(e.target.value.replace(/\D/g, '').slice(0, 10)) })} />
                 <span className="text-xs">원</span>
                 <button aria-label={`${category} ${row.subCategory} 삭제`} className="p-2 text-red-400"
-                  onClick={() => setItems(items.filter((_, j) => j !== i))}><Trash2 size={16} /></button>
+                  onClick={() => {
+                    if ((!row.amount && !row.subCategory) || window.confirm(`${row.subCategory || '이 항목'}을 예산에서 제외하시겠습니까?`)) {
+                      setItems(items.filter((_, j) => j !== i));
+                    }
+                  }}><Trash2 size={16} /></button>
               </div>
             ))}
             <button className="flex items-center gap-1 py-1 text-xs font-bold text-primary"
-              onClick={() => setItems([...items, { category, subCategory: '', amount: 0, bank: '', account: '' }])}>
+              onClick={() => { newIndex.current = items.length; setItems([...items, { category, subCategory: '', amount: 0, bank: '', account: '' }]); }}>
               <Plus size={14} /> {category} 항목 추가
             </button>
           </section>
         ))}
         <p className="text-xs leading-relaxed text-gray-600">저장하면 두 기기에서 같은 예산을 사용합니다. 항목 이름에 계좌번호 등 민감한 정보를 입력하지 마세요.</p>
-        {error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}
-        <button className="w-full rounded-xl bg-primary p-4 font-bold text-white" onClick={save}>
-          {saving ? '저장 중…' : `${year}년 예산 저장`}
-        </button>
+        <div className="action-bar space-y-2">
+          {error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}
+          <button className="cta" onClick={save}>
+            {saving ? '저장 중…' : `${year}년 예산 저장`}
+          </button>
+        </div>
       </fieldset>
     </div>
   );

@@ -1,12 +1,11 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
-// @ts-ignore
 import crypto from 'node:crypto';
 
 // Node.js v18 이하에서 PWA 빌드(serialize-javascript) 시 발생하는 crypto is not defined 에러 해결
-if (!(globalThis as any).crypto) {
-  (globalThis as any).crypto = crypto.webcrypto;
+if (!('crypto' in globalThis)) {
+  Object.defineProperty(globalThis, 'crypto', { value: crypto.webcrypto, configurable: true });
 }
 
 export default defineConfig({

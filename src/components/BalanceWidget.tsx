@@ -1,51 +1,34 @@
-import { DashboardData } from '../types';
+import { useState } from 'react';
+import type { DashboardData } from '../types';
+import { accounts, draftTotals, throughMonth, won, type DraftRow } from '../utils/ledger';
 
-interface BalanceWidgetProps {
-  dashboardData: DashboardData | null;
-  month: string;
-  hideMonth?: boolean;
-}
-
-export default function BalanceWidget({ dashboardData, month, hideMonth }: BalanceWidgetProps) {
-  if (!dashboardData) return null;
-  
-  const allData = dashboardData['all'] || {};
-  const monthData = dashboardData[month] || {};
-  
-  const getCumulativeBalance = (cat: string) => allData[cat]?.balance || 0;
-  const getMonthBalance = (cat: string) => monthData[cat]?.balance || 0;
-
-  const categories = [
-    { name: '생활비', icon: '💰' },
-    { name: '교통비', icon: '🚌' },
-    { name: '예비비', icon: '🛡️' }
-  ];
-
+export default function BalanceWidget({ data, month, rows, year, stale }: {
+  data: DashboardData; month: string; rows: DraftRow[]; year: number; stale: boolean;
+}) {
+  const [monthly, setMonthly] = useState(false);
+  const { changes } = draftTotals(rows, year);
+  const base = monthly ? data[month] : throughMonth(data, Number(month));
   return (
-    <div className="flex justify-between items-center gap-2 mb-4">
-      {categories.map(c => {
-        const cumBal = getCumulativeBalance(c.name);
-        const mBal = getMonthBalance(c.name);
-        return (
-          <div key={c.name} className="flex-1 bg-white border border-gray-100 rounded-[14px] p-2.5 shadow-sm flex flex-col items-center justify-center gap-1.5 relative overflow-hidden">
-            <div className="flex flex-col items-center gap-0.5 z-10 w-full">
-              <span className="text-[11px] font-bold text-gray-500 flex items-center gap-1">{c.icon} {c.name} (누적)</span>
-              <span className={`text-[14px] font-extrabold tracking-tight ${cumBal < 0 ? 'text-red-500' : 'text-[#748E63]'}`}>
-                {cumBal.toLocaleString()}원
-              </span>
-            </div>
-            
-            {!hideMonth && (
-              <div className="w-full bg-gray-50 rounded-lg p-1.5 flex flex-col items-center justify-center mt-0.5">
-                <span className="text-[9px] font-bold text-gray-400 mb-0.5">이번 달 ({month}월) 잔액</span>
-                <span className={`text-[11px] font-bold ${mBal < 0 ? 'text-red-400' : mBal > 0 ? 'text-blue-500' : 'text-gray-500'}`}>
-                  {mBal > 0 ? '+' : ''}{mBal.toLocaleString()}원
-                </span>
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
+    <section aria-label="예상 잔액" className="pt-2">
+      <div className="flex items-center justify-between text-xs">
+        <strong>{stale ? '잔액 갱신 필요' : rows.length ? '저장 후 예상 잔액' : '현재 잔액'}</strong>
+        <div className="flex gap-1">
+          {[false, true].map(m => <button key={String(m)} aria-pressed={monthly === m}
+            className={`rounded-lg px-2 py-1.5 font-semibold ${monthly === m ? 'bg-slate-800 text-white' : 'text-slate-500'}`}
+            onClick={() => setMonthly(m)}>{m ? month + '월만' : month + '월까지 누적'}</button>)}
+        </div>
+      </div>
+      <div className="mt-1 grid grid-cols-3 divide-x rounded-xl border bg-white py-2 text-center">
+        {accounts.map(category => {
+          const saved = base?.[category]?.balance ?? 0;
+          const delta = changes[category] ?? 0;
+          return <div key={category} className="min-w-0">
+            <div className="text-xs font-medium text-slate-500">{category}</div>
+            <div className={`money font-bold ${saved + delta < 0 ? 'text-rose-700' : 'text-slate-900'}`}>{stale ? '—' : won(saved + delta)}</div>
+            {delta !== 0 && !stale && <div className="text-[11px] text-slate-500">현재 {won(saved)}</div>}
+          </div>;
+        })}
+      </div>
+    </section>
   );
 }

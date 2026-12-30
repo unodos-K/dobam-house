@@ -1,161 +1,130 @@
-import YearSelect from '../components/YearSelect';
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { RefreshCw, Search, SlidersHorizontal } from 'lucide-react';
 import { useYear } from '../store/useStore';
-import { dateInYear, yearBounds } from '../utils/budgetYear';
-import { useCallback, useState, useEffect } from 'react';
 import { getBudgets, getTransactions } from '../services/api';
-import { Budget, Transaction, DashboardData } from '../types';
+import { currentYear, monthInYear, yearBounds } from '../utils/budgetYear';
+import { accounts, ledgerMonth, matchesSearch, won } from '../utils/ledger';
+import type { Budget, Transaction } from '../types';
+import YearSelect from '../components/YearSelect';
 import TransactionList from '../components/TransactionList';
-import BalanceWidget from '../components/BalanceWidget';
-import { Check } from 'lucide-react';
 import LoadingSpinner from '../components/LoadingSpinner';
 import DataLoadError from '../components/DataLoadError';
 
 export default function TransactionsPage() {
-  const year = useYear(state => state.year);
+  const year = useYear(s => s.year);
+  const [params] = useSearchParams();
   const [budgets, setBudgets] = useState<Budget[]>([]);
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-  
-  const [filterDate, setFilterDate] = useState<string>(dateInYear(year));
-  const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
-  const [initialLoading, setInitialLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
+  const [rows, setRows] = useState<Transaction[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [type, setType] = useState(params.get('type') === '수입' ? '수입' : '지출');
+  const requested = params.get('month') ?? '';
+  const [month, setMonth] = useState(/^(?:[1-9]|1[0-2]|전체)$/.test(requested) ? requested : year === currentYear() ? monthInYear(year) : '전체');
+  const [category, setCategory] = useState(params.get('category') || '');
+  const [sub, setSub] = useState('');
+  const [query, setQuery] = useState('');
+  const [cutoff, setCutoff] = useState('');
+  const [showFilters, setShowFilters] = useState(false);
+  const [sorting, setSorting] = useState('최신순');
+  const [editing, setEditing] = useState(false);
 
-  const loadData = useCallback(async () => {
-    setInitialLoading(true);
-    setLoadError(false);
+  const load = useCallback(async () => {
+    setLoading(true);
+    setFailed(false);
     try {
-      const [budgetData, transactionData] = await Promise.all([getBudgets(year), getTransactions(year)]);
-      setBudgets(budgetData);
-      setTransactions(transactionData);
-    } catch {
-      setBudgets([]);
-      setTransactions([]);
-      setDashboardData(null);
-      setLoadError(true);
-    } finally {
-      setInitialLoading(false);
-    }
+      const [plan, list] = await Promise.all([getBudgets(year), getTransactions(year)]);
+      setBudgets(plan);
+      setRows(list);
+    } catch { setFailed(true); }
+    finally { setLoading(false); }
   }, [year]);
-
-  useEffect(() => { void loadData(); }, [loadData]);
-
+  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    const dashboard: DashboardData = { 'all': {} };
-    
-    transactions.forEach(t => {
-      // 선택된 날짜 이후 데이터는 무시
-      if (t.date > filterDate) return;
+    const id = setTimeout(() => setNotice(''), 3000);
+    return () => clearTimeout(id);
+  }, [notice]);
 
-      if (!dashboard['all'][t.category]) {
-        dashboard['all'][t.category] = {
-          totalIncome: 0,
-          totalExpense: 0,
-          balance: 0,
-          items: []
-        };
-      }
-
-      const catData = dashboard['all'][t.category];
-      if (t.type === '수입') {
-        catData.totalIncome += t.amount;
-      } else {
-        catData.totalExpense += t.amount;
-      }
-      catData.balance = catData.totalIncome - catData.totalExpense;
-    });
-
-    setDashboardData(dashboard);
-  }, [transactions, filterDate]);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 2500);
+  if (loading) return <LoadingSpinner text="거래를 불러오는 중…" />;
+  if (failed) return <DataLoadError onRetry={load} isRetrying={false} />;
+  const categories = Array.from(new Set([...accounts, ...rows.map(t => t.category)]));
+  const subs = Array.from(new Set(rows.filter(t => !category || t.category === category).map(t => t.subCategory).filter(Boolean)));
+  const until = rows.filter(t => !cutoff || t.date <= cutoff);
+  const matches = until.filter(t => (month === '전체' || ledgerMonth(t) === month)
+    && (!category || t.category === category) && (!sub || t.subCategory === sub) && matchesSearch(t, query));
+  const filtered = matches.filter(t => type === '전체' || t.type === type);
+  filtered.sort((a, b) => sorting === '큰 금액순' ? b.amount - a.amount :
+    sorting === '작은 금액순' ? a.amount - b.amount : (sorting === '오래된순' ? 1 : -1) * a.date.localeCompare(b.date));
+  const total = (kind: string) => matches.reduce((n, t) => n + (t.type === kind ? t.amount : 0), 0);
+  const reset = () => {
+    setMonth('전체'); setCategory(''); setSub(''); setQuery(''); setCutoff(''); setSorting('최신순');
   };
 
-  const handleTransactionDeleted = (deletedId: string) => {
-    setTransactions(prev => prev.filter(transaction => transaction.id !== deletedId));
-  };
-
-  const handleTransactionUpdated = (updated: Transaction) => {
-    setTransactions(prev => prev.map(transaction => transaction.id === updated.id ? updated : transaction));
-  };
-
-  if (initialLoading) return <LoadingSpinner text="거래 데이터를 불러오는 중..." />;
-  if (loadError) return <DataLoadError onRetry={loadData} isRetrying={initialLoading} />;
-
-  const expenseTransactions = transactions.filter(transaction => transaction.type === '지출');
-  const incomeTransactions = transactions.filter(transaction => transaction.type === '수입');
-
-  return (
-    <div className="pb-24 bg-gray-50/30 min-h-screen">
-      <header className="sticky top-0 z-40 bg-[#f8f9fa]/90 backdrop-blur-md px-4 pt-8 pb-4 mb-4 border-b border-gray-100/80 shadow-sm flex flex-col gap-1 max-w-[480px] mx-auto w-full">
-        <div className="flex justify-between items-center">
-        <h1 className="text-2xl font-bold text-text">수입/지출 내역</h1>
-        <YearSelect />
-        </div>
-        <p className="text-text-light text-sm mt-1">상세 내역을 조회하고 수정/삭제하세요</p>
-      </header>
-
-      <div className="px-4 max-w-[480px] mx-auto w-full space-y-8 pb-10">
-        
-        {/* 날짜 선택 및 잔액 위젯 섹션 */}
-        <section className="bg-white p-4 rounded-2xl shadow-sm border border-gray-100 mb-8">
-          <div className="flex justify-between items-center mb-4">
-            <h2 className="text-[15px] font-bold text-gray-800 flex items-center gap-2">
-              <span>📅</span> 누적 잔액 조회
-            </h2>
-            <div className="flex items-center gap-2 bg-gray-50 px-2 py-1.5 rounded-lg border border-gray-200">
-              <span className="text-[12px] font-bold text-gray-500">기준일</span>
-              <input 
-                type="date" {...yearBounds(year)}
-                value={filterDate}
-                onChange={(e) => setFilterDate(e.target.validity.valid && e.target.value || dateInYear(year))}
-                className="bg-transparent text-[13px] font-bold text-gray-800 focus:outline-none"
-              />
-            </div>
-          </div>
-          
-          <BalanceWidget dashboardData={dashboardData} month="all" hideMonth={true} />
-        </section>
-
-        <section>
-          <div className="mb-[-20px] ml-1">
-            <h2 className="text-[17px] font-extrabold text-red-500">지출 리스트</h2>
-          </div>
-          <TransactionList 
-            isIncome={false} 
-            budgets={budgets} 
-            transactions={expenseTransactions}
-            onTransactionDeleted={handleTransactionDeleted}
-            onTransactionUpdated={handleTransactionUpdated}
-            onToast={showToast}
-            filterDate={filterDate}
-          />
-        </section>
-
-        <section>
-          <div className="mb-[-20px] ml-1">
-            <h2 className="text-[17px] font-extrabold text-blue-500">수입 리스트</h2>
-          </div>
-          <TransactionList 
-            isIncome={true} 
-            budgets={budgets} 
-            transactions={incomeTransactions}
-            onTransactionDeleted={handleTransactionDeleted}
-            onTransactionUpdated={handleTransactionUpdated}
-            onToast={showToast}
-            filterDate={filterDate}
-          />
-        </section>
+  return <div className="pb-10">
+    <header className="screen-head space-y-2">
+      <div className="flex items-center gap-2">
+        <h1 className="mr-auto text-xl font-bold">거래 내역</h1>
+        <button onClick={load} disabled={editing} className="icon-btn" aria-label="내역 새로고침"><RefreshCw size={16} /></button>
+        <YearSelect disabled={editing} />
+        <select disabled={editing} aria-label="조회 월" className="period" value={month} onChange={e => setMonth(e.target.value)}>
+          <option value="전체">전체 월</option>
+          {Array.from({length:12}, (_,i) => <option key={i} value={i+1}>{i+1}월</option>)}
+        </select>
       </div>
-
-      {toastMessage && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 bg-gray-800/90 backdrop-blur-sm text-white px-5 py-3 rounded-full text-[13px] font-medium shadow-xl z-50 flex items-center gap-2 transition-opacity duration-300 whitespace-nowrap">
-          <Check size={16} className="text-green-400" />
-          {toastMessage}
+      <div className="segments">
+        {['지출','수입','전체'].map(tab => <button key={tab} aria-pressed={type===tab} disabled={editing}
+          onClick={() => { setType(tab); window.scrollTo(0, 0); }}>
+          {tab} <span className="text-xs">{tab === '전체' ? matches.length : matches.filter(t => t.type === tab).length}</span>
+        </button>)}
+      </div>
+    </header>
+    <main className="space-y-3 p-4">
+      <fieldset disabled={editing} className="min-w-0 space-y-2">
+        <div className="flex gap-2">
+          <label className="relative min-w-0 flex-1">
+            <Search size={17} className="absolute left-3 top-3.5 text-slate-400" />
+            <input type="search" aria-label="거래 검색" className="field !pl-9" placeholder="메모, 분류, 금액 검색"
+              value={query} onChange={e => setQuery(e.target.value)} />
+          </label>
+          <button className="flex items-center gap-1 rounded-xl border bg-white px-3 text-sm font-semibold"
+            aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><SlidersHorizontal size={16} /> 필터</button>
         </div>
-      )}
-    </div>
-  );
+        {showFilters && <div className="panel grid grid-cols-2 gap-2 p-3 text-xs">
+          <select aria-label="분류 필터" className="field" value={category} onChange={e => {setCategory(e.target.value); setSub('');}}>
+            <option value="">전체 분류</option>{categories.map(c => <option key={c}>{c}</option>)}
+          </select>
+          <select aria-label="세부 분류 필터" className="field" value={sub} onChange={e => setSub(e.target.value)}>
+            <option value="">전체 세부</option>{subs.map(c => <option key={c}>{c}</option>)}
+          </select>
+          <label>기준일 이전 거래 포함<input type="date" {...yearBounds(year)} className="field mt-1"
+            value={cutoff} onChange={e => setCutoff(e.target.value)} /></label>
+          <label>정렬<select className="field mt-1" value={sorting} onChange={e => setSorting(e.target.value)}>
+            {['최신순','오래된순','큰 금액순','작은 금액순'].map(name => <option key={name}>{name}</option>)}
+          </select></label>
+        </div>}
+        <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+          <span className="min-w-0 break-all">{[month==='전체' ? '연간' : month+'월', category, sub, cutoff && cutoff+'까지',sorting].filter(Boolean).join(' · ')}</span>
+          <button className="shrink-0 p-1 font-bold text-primary" onClick={reset}>조건 초기화</button>
+        </div>
+      </fieldset>
+      <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-100 p-3 text-sm">
+        <strong>{type === '전체' ? '순증감' : type + ' 합계'} · {filtered.length}건</strong>
+        <b className={type==='수입' ? 'text-blue-700' : type==='지출' ? 'text-rose-700' : ''}>
+          {won(type === '전체' ? total('수입') - total('지출') : total(type))}
+        </b>
+      </div>
+      <details className="panel p-3 text-sm">
+        <summary className="cursor-pointer font-semibold">{cutoff || year+'년 전체'} 기준 누적 잔액</summary>
+        <p className="my-2 text-xs text-slate-500">선택한 연도의 수입과 지출을 합산합니다. 검색 조건은 제외합니다.</p>
+        {accounts.map(c => <div key={c} className="flex justify-between py-1">{c}
+          <strong>{won(until.reduce((s,t) => t.category===c ? s + (t.type==='수입' ? t.amount : -t.amount) : s,0))}</strong>
+        </div>)}
+      </details>
+      <TransactionList transactions={filtered} budgets={budgets} onEditing={setEditing} onToast={setNotice}
+        onTransactionDeleted={t => setRows(prev => prev.filter(r => r.type!==t.type || r.id!==t.id))}
+        onTransactionUpdated={t => setRows(prev => prev.map(r => r.type===t.type && r.id===t.id ? t : r))} />
+    </main>
+    {notice && <div className="toast" role="status">{notice}</div>}
+  </div>;
 }

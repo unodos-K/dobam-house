@@ -1,371 +1,117 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Pencil, Trash2 } from 'lucide-react';
 import { useYear } from '../store/useStore';
-import { currentYear, monthInYear, yearBounds, inYear } from '../utils/budgetYear';
-import { useState, useEffect } from 'react';
+import { yearBounds, inYear } from '../utils/budgetYear';
+import { accounts, amountText, digits, ledgerMonth, validAmount, won } from '../utils/ledger';
+import { getSubOptionsByCategory } from '../utils/budgetCategories';
 import { deleteTransaction, updateTransaction } from '../services/api';
-import { Budget, Transaction } from '../types';
-import { Edit2, Save, Trash2, X } from 'lucide-react';
+import type { Budget, Transaction } from '../types';
 import LoadingSpinner from './LoadingSpinner';
 import ConfirmModal from './ConfirmModal';
 
-interface TransactionListProps {
-  isIncome: boolean;
+interface Props {
   budgets: Budget[];
   transactions: Transaction[];
-  onTransactionDeleted: (id: string) => void;
-  onTransactionUpdated: (transaction: Transaction) => void;
+  onTransactionDeleted: (t: Transaction) => void;
+  onTransactionUpdated: (t: Transaction) => void;
   onToast: (msg: string) => void;
-  filterDate?: string;
+  onEditing: (active: boolean) => void;
 }
 
-export default function TransactionList({ isIncome, budgets, transactions, onTransactionDeleted, onTransactionUpdated, onToast, filterDate }: TransactionListProps) {
-  const year = useYear(state => state.year);
-  const currentM = year === currentYear() ? monthInYear(year) : '전체';
-  const [filterMonth, setFilterMonth] = useState<string>(currentM);
-  const [filterCat, setFilterCat] = useState<string>('전체');
-  const [filterSubCat, setFilterSubCat] = useState<string>('전체');
-  const [searchTerm, setSearchTerm] = useState<string>('');
-  
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<Transaction | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const [confirmConfig, setConfirmConfig] = useState<{
-    isOpen: boolean;
-    title: string;
-    message: string;
-    confirmText: string;
-    onConfirm: () => void;
-  }>({
-    isOpen: false,
-    title: '삭제 확인',
-    message: '',
-    confirmText: '삭제',
-    onConfirm: () => {}
-  });
-
-  const formatAmount = (val: string) => {
-    const num = val.replace(/[^0-9]/g, '');
-    if (!num) return '';
-    return Number(num).toLocaleString();
-  };
-
-  const parseAmount = (val: string) => val.replace(/[^0-9]/g, '');
-
-  const getSubOptionsByCategory = (cat: string) => {
-    const options = budgets.filter(b => b.category === cat).map(b => b.subCategory);
-    if (cat === '생활비' && !options.includes('생활비 기타')) options.push('생활비 기타');
-    if (cat === '교통비' && !options.includes('교통비 기타')) options.push('교통비 기타');
-    if (cat === '예비비' && !options.includes('기타예비비')) options.push('기타예비비');
-    return Array.from(new Set(options));
-  };
-
-  useEffect(() => {
-    setFilterSubCat('전체');
-  }, [filterCat]);
-
-  const filterSubOptions = filterCat === '전체' ? [] : getSubOptionsByCategory(filterCat);
-
-  const filteredTransactions = transactions.filter(t => {
-    
-    // filterDate props가 있을 때 선택된 날짜 이후 데이터 제외
-    if (filterDate && t.date > filterDate) return false;
-
-    const month = t.month || String(Number(t.date.slice(5, 7)));
-    if (filterMonth !== '전체' && month !== filterMonth) return false;
-
-    if (filterCat !== '전체' && t.category !== filterCat) return false;
-    if (filterSubCat !== '전체' && t.subCategory !== filterSubCat) return false;
-    
-    if (searchTerm.trim() !== '') {
-      const searchLower = searchTerm.toLowerCase();
-      const contentMatch = t.content?.toLowerCase().includes(searchLower) || false;
-      const memoMatch = t.memo?.toLowerCase().includes(searchLower) || false;
-      if (!contentMatch && !memoMatch) return false;
-    }
-    
-    return true;
-  });
-
-  const filteredTotal = filteredTransactions.reduce((sum, t) => sum + t.amount, 0);
-
-  const handleDelete = (id: string) => {
-    setConfirmConfig({
-      isOpen: true,
-      title: '내역 삭제',
-      message: '정말 해당 내역을 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.',
-      confirmText: '삭제하기',
-      onConfirm: async () => {
-        setConfirmConfig(prev => ({ ...prev, isOpen: false }));
-        setLoading(true);
-        try {
-          const transaction = transactions.find(t => t.id === id);
-          if (!transaction || transaction.source === 'budget_one_click') throw new Error('원클릭 예산은 수입 입력 화면에서 취소해야 합니다.');
-          await deleteTransaction(id, transaction.type);
-          onTransactionDeleted(id);
-          onToast('삭제가 완료되었습니다.');
-        } catch {
-          onToast('삭제 중 오류가 발생했습니다.');
-        } finally {
-          setLoading(false);
-        }
-      }
-    });
-  };
-
-  const startEdit = (t: Transaction) => {
-    setEditingId(t.id);
-    setEditForm({ ...t });
-  };
-
-  const handleEditSave = async () => {
-    if (!editForm) return;
-    if (!inYear(editForm.date, year)) {
-      onToast(`${year}년 날짜를 선택해 주세요.`);
+export default function TransactionList({ budgets, transactions, onTransactionDeleted, onTransactionUpdated, onToast, onEditing }: Props) {
+  const year = useYear(s => s.year);
+  const [edit, setEdit] = useState<Transaction | null>(null);
+  const [deleting, setDeleting] = useState<Transaction | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [limit, setLimit] = useState(30);
+  const change = (row: Transaction | null) => { setEdit(row); onEditing(!!row); };
+  const save = async () => {
+    if (!edit || busy) return;
+    if (!validAmount(Math.abs(edit.amount)) || !edit.subCategory?.trim() || !inYear(edit.date,year)) {
+      onToast('날짜, 세부 분류와 1원 이상 금액을 확인해 주세요.');
       return;
     }
-    setLoading(true);
+    setBusy(true);
     try {
-      const updated = {
-        ...editForm,
-        content: ((editForm.subCategory || '') + ' ' + (editForm.memo || '')).trim()
-      };
-      await updateTransaction(updated);
-      onTransactionUpdated(updated);
-      onToast('수정이 완료되었습니다.');
-      setEditingId(null);
-      setEditForm(null);
-    } catch {
-      onToast('수정 중 오류가 발생했습니다.');
-    } finally {
-      setLoading(false);
-    }
+      const saved = await updateTransaction({ ...edit, content: edit.memo || '' });
+      onTransactionUpdated(saved);
+      change(null);
+      onToast('수정했습니다.');
+    } catch { onToast('수정하지 못했습니다. 잠시 후 다시 시도해 주세요.'); }
+    finally { setBusy(false); }
   };
-
-  const formatDisplayDate = (dateString: string) => {
-    const d = new Date(dateString);
-    if (isNaN(d.getTime())) return dateString;
-    return `${d.getFullYear()}. ${String(d.getMonth() + 1).padStart(2, '0')}. ${String(d.getDate()).padStart(2, '0')}.`;
+  const remove = async () => {
+    if (!deleting || busy || deleting.source === 'budget_one_click') return;
+    setBusy(true);
+    try {
+      await deleteTransaction(deleting.id, deleting.type);
+      onTransactionDeleted(deleting);
+      onToast('삭제했습니다.');
+    } catch { onToast('삭제하지 못했습니다. 내역을 다시 확인해 주세요.'); }
+    finally { setBusy(false); }
   };
+  if (!transactions.length) return <div className="panel p-6 text-center text-sm">조건에 맞는 거래가 없습니다.</div>;
 
-  return (
-    <div className="mt-12 space-y-4 relative">
-      {loading && <LoadingSpinner text="처리 중..." overlay={true} />}
-      
-      <h2 className="text-[15px] font-bold text-gray-800 px-1 flex items-center gap-2">
-        <span>📋</span> 최근 등록 내역
-      </h2>
-      
-      <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-100 space-y-3">
-        <div className="flex gap-2">
-          <select
-            value={filterMonth}
-            onChange={e => setFilterMonth(e.target.value)}
-            className="flex-1 bg-gray-50 border border-gray-200 text-gray-700 text-[12px] font-medium rounded-xl px-2 py-2 focus:outline-none"
-          >
-            <option value="전체">전체 월</option>
-            {Array.from({length: 12}, (_, i) => (i + 1).toString()).map(m => (
-              <option key={m} value={m}>{m}월</option>
-            ))}
-          </select>
-          
-          <select
-            value={filterCat}
-            onChange={e => setFilterCat(e.target.value)}
-            className="flex-1 bg-gray-50 border border-gray-200 text-gray-700 text-[12px] font-medium rounded-xl px-2 py-2 focus:outline-none"
-          >
-            <option value="전체">전체 항목</option>
-            <option value="교통비">교통비</option>
-            <option value="생활비">생활비</option>
-            <option value="예비비">예비비</option>
-          </select>
-
-          <select
-            value={filterSubCat}
-            onChange={e => setFilterSubCat(e.target.value)}
-            disabled={filterCat === '전체'}
-            className="flex-1 bg-gray-50 border border-gray-200 text-gray-700 text-[12px] font-medium rounded-xl px-2 py-2 focus:outline-none disabled:opacity-50"
-          >
-            <option value="전체">전체 세부</option>
-            {filterSubOptions.map(sub => (
-              <option key={sub} value={sub}>{sub}</option>
-            ))}
-          </select>
-        </div>
-        
-        <div className="relative">
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="🔍 메모 또는 세부내역 검색..."
-            className="w-full bg-gray-50 border border-gray-200 text-gray-700 text-[12px] font-medium rounded-xl pl-3 pr-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-primary/50"
-          />
-        </div>
-        
-        <div className={`p-3 rounded-xl border flex items-center justify-between shadow-sm ${
-          isIncome ? 'bg-blue-50/40 border-blue-100 text-blue-700' : 'bg-red-50/40 border-red-100 text-red-700'
-        }`}>
-          <span className="text-[13px] font-bold flex items-center gap-1.5">
-            🔍 검색된 내역 합계
-          </span>
-          <span className="text-[15px] font-extrabold tracking-tight">
-            {filteredTotal.toLocaleString()}원
-          </span>
-        </div>
-      </div>
-
-      <div className="space-y-2 pb-10">
-        {filteredTransactions.length === 0 ? (
-          <div className="text-center py-8 text-gray-400 text-sm bg-white rounded-2xl border border-gray-100 border-dashed">
-            해당하는 내역이 없습니다.
-          </div>
-        ) : (
-          filteredTransactions.map(t => (
-            <div key={t.id} className="bg-white p-3 px-3.5 rounded-[14px] shadow-sm border border-gray-100 transition-colors">
-              {editingId === t.id && editForm ? (
-                <div className="space-y-3">
-                  <div className="flex gap-2">
-                    <input
-                      type="date" {...yearBounds(year)}
-                      value={editForm.date}
-                      onChange={e => setEditForm({ ...editForm, date: e.target.value })}
-                      className="bg-gray-50 border border-gray-200 text-gray-700 text-[12px] rounded-lg px-2 py-1.5 focus:outline-none w-1/3"
-                    />
-                    <select
-                      value={editForm.category}
-                      onChange={e => setEditForm({ ...editForm, category: e.target.value, subCategory: '' })}
-                      className="flex-1 bg-gray-50 border border-gray-200 text-gray-700 text-[12px] rounded-lg px-2 py-1.5 focus:outline-none"
-                    >
-                      {isIncome ? (
-                        <>
-                          <option value="월급">월급</option>
-                          <option value="부수입">부수입</option>
-                          <option value="이자">이자</option>
-                          <option value="캐시백">캐시백</option>
-                          <option value="기타">기타</option>
-                          <option value="교통비">교통비 (예산입금)</option>
-                          <option value="생활비">생활비 (예산입금)</option>
-                          <option value="예비비">예비비 (예산입금)</option>
-                        </>
-                      ) : (
-                        <>
-                          <option value="교통비">교통비</option>
-                          <option value="생활비">생활비</option>
-                          <option value="예비비">예비비</option>
-                        </>
-                      )}
-                    </select>
-                    {isIncome ? (
-                      <input
-                        type="text"
-                        value={editForm.subCategory || ''}
-                        onChange={e => setEditForm({ ...editForm, subCategory: e.target.value })}
-                        className="flex-1 bg-gray-50 border border-gray-200 text-gray-700 text-[12px] rounded-lg px-2 py-1.5 focus:outline-none"
-                        placeholder="세부항목"
-                      />
-                    ) : (
-                      <select
-                        value={editForm.subCategory || ''}
-                        onChange={e => setEditForm({ ...editForm, subCategory: e.target.value })}
-                        className="flex-1 bg-gray-50 border border-gray-200 text-gray-700 text-[12px] rounded-lg px-2 py-1.5 focus:outline-none"
-                      >
-                        <option value="" disabled>세부 선택</option>
-                        {getSubOptionsByCategory(editForm.category).map(sub => (
-                          <option key={sub} value={sub}>{sub}</option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={editForm.memo || ''}
-                      onChange={e => setEditForm({ ...editForm, memo: e.target.value })}
-                      className="flex-1 bg-gray-50 border border-gray-200 text-gray-700 text-[12px] rounded-lg px-2 py-1.5 focus:outline-none"
-                      placeholder="메모 (선택)"
-                    />
-                    <div className="relative flex-1">
-                      <input
-                        type="text"
-                        value={formatAmount(editForm.amount.toString())}
-                        onChange={e => {
-                          const val = parseAmount(e.target.value);
-                          setEditForm({ ...editForm, amount: Number(val) });
-                        }}
-                        className="w-full bg-gray-50 border border-gray-200 text-gray-700 text-[12px] rounded-lg pl-2 pr-6 py-1.5 focus:outline-none"
-                      />
-                      <span className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 text-[10px]">원</span>
-                    </div>
-                  </div>
-                  <div className="flex justify-end gap-2 mt-2">
-                    <button onClick={() => setEditingId(null)} className="px-3 py-1.5 text-[11px] font-bold text-gray-500 bg-gray-100 rounded-lg flex items-center gap-1">
-                      <X size={12} /> 취소
-                    </button>
-                    <button onClick={handleEditSave} className="px-3 py-1.5 text-[11px] font-bold text-white bg-blue-500 rounded-lg flex items-center gap-1">
-                      <Save size={12} /> 저장
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-1.5">
-                  {/* Row 1 */}
-                  <div className="flex justify-between items-center">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded">{t.category}</span>
-                      <span className="text-[11px] text-gray-400 font-medium">{formatDisplayDate(t.date)}</span>
-                    </div>
-                    <div className={`font-extrabold text-[13px] tracking-tight ${isIncome ? 'text-blue-500' : 'text-red-500'}`}>
-                      {isIncome ? '+' : '-'}{t.amount.toLocaleString()}원
-                    </div>
-                  </div>
-                  
-                  {/* Row 2 */}
-                  <div className="flex justify-between items-center">
-                    <div className="flex items-center gap-1.5 overflow-hidden pr-2">
-                      {t.subCategory ? (
-                        <>
-                          <span className="text-[13px] font-bold text-gray-800 truncate max-w-[90px]">{t.subCategory.replace(/☑/g, '').trim()}</span>
-                          {t.memo && (
-                            <>
-                              <span className="text-gray-300 text-[10px]">|</span>
-                              <span className="text-[11px] text-gray-500 truncate max-w-[120px]">{t.memo}</span>
-                            </>
-                          )}
-                        </>
-                      ) : (
-                        <span className="text-[13px] font-bold text-gray-800 truncate max-w-[200px]">{t.content.replace(/☑/g, '').trim()}</span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-2.5">
-                      {t.source === 'budget_one_click' ? (
-                        <span className="text-[10px] font-medium text-gray-400">원클릭 예산은 수입 입력 화면에서 취소해 주세요.</span>
-                      ) : (
-                        <>
-                          <button onClick={() => startEdit(t)} aria-label="거래 수정" className="text-gray-400 hover:text-blue-500 transition-colors">
-                            <Edit2 size={13} />
-                          </button>
-                          <button onClick={() => handleDelete(t.id)} aria-label="거래 삭제" className="text-gray-400 hover:text-red-500 transition-colors">
-                            <Trash2 size={13} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
+  return <section aria-label="거래 목록" className="space-y-2">
+    {busy && <LoadingSpinner overlay text="처리 중…" />}
+    {transactions.slice(0,limit).map((t,i) => {
+      const income = t.type === '수입';
+      const refund = !income && t.amount < 0;
+      const signed = income ? t.amount : -t.amount;
+      const monthsDiffer = Number(ledgerMonth(t)) !== Number(t.date.slice(5,7));
+      const options = (cat: string) => Array.from(new Set([...getSubOptionsByCategory(budgets,cat),
+        ...(t.category===cat && t.subCategory ? [t.subCategory] : [])]));
+      return <div key={t.type+t.id}>
+        {transactions[i-1]?.date !== t.date && <h3 className="mb-2 mt-4 text-xs font-bold text-slate-500">{t.date.split('-').join('. ')}</h3>}
+        {edit?.id===t.id && edit.type===t.type ?
+          <form data-dirty="true" className="panel space-y-2 p-3" onSubmit={e => {e.preventDefault(); void save();}}>
+            {refund && <p className="text-sm font-bold text-teal-800">환급 거래 · 입력한 금액만큼 지출에서 차감합니다.</p>}
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <label>거래일<input type="date" className="field" {...yearBounds(year)} value={edit.date}
+                onChange={e => setEdit({...edit,date:e.target.value})} /></label>
+              <label>반영 월<select className="field" value={ledgerMonth(edit)} onChange={e => setEdit({...edit,month:e.target.value})}>
+                {Array.from({length:12},(_,m)=><option key={m} value={m+1}>{m+1}월</option>)}
+              </select></label>
+              <select className="field" aria-label="분류" value={edit.category}
+                onChange={e => setEdit({...edit,category:e.target.value,subCategory:options(e.target.value)[0] || e.target.value})}>
+                {Array.from(new Set([...accounts,...(income ? ['월급','부수입','이자','캐시백','기타'] : []), t.category])).map(c=><option key={c}>{c}</option>)}
+              </select>
+              {income ? <><input className="field" aria-label="세부 분류" list="income-options" value={edit.subCategory || ''}
+                onChange={e => setEdit({...edit,subCategory:e.target.value})} />
+                <datalist id="income-options">{options(edit.category).map(c=><option key={c}>{c}</option>)}</datalist></> :
+                <select aria-label="세부 분류" className="field" value={edit.subCategory || ''} onChange={e => setEdit({...edit,subCategory:e.target.value})}>
+                  {options(edit.category).map(c=><option key={c}>{c}</option>)}
+                </select>}
+              <input className="field" aria-label="금액" inputMode="numeric" value={edit.amount ? amountText(String(edit.amount)) : ''}
+                onChange={e => setEdit({...edit,amount:(t.amount < 0 ? -1 : 1) * Number(digits(e.target.value))})} />
+              <input className="field" aria-label="메모" placeholder="메모 (선택)" value={edit.memo || ''} onChange={e => setEdit({...edit,memo:e.target.value})} />
             </div>
-          ))
-        )}
-      </div>
-
-      <ConfirmModal 
-        isOpen={confirmConfig.isOpen}
-        onClose={() => setConfirmConfig(prev => ({ ...prev, isOpen: false }))}
-        onConfirm={confirmConfig.onConfirm}
-        title={confirmConfig.title}
-        message={confirmConfig.message}
-        confirmText={confirmConfig.confirmText}
-      />
-    </div>
-  );
+            <div className="flex gap-2"><button type="button" className="w-1/2 rounded-xl bg-slate-100" onClick={()=>change(null)}>취소</button>
+              <button className="cta flex-1" disabled={busy}>저장</button></div>
+          </form> :
+          <article className="panel px-3 py-2">
+            <div className="flex justify-between gap-2 py-1">
+              <strong className="min-w-0 break-all text-sm">{t.subCategory?.replace(/☑/g,'').trim() || t.category}</strong>
+              <strong className={`shrink-0 ${refund ? 'text-teal-800' : income ? 'text-blue-700' : 'text-rose-700'}`}>{signed > 0 ? '+' : '−'}{won(Math.abs(signed))}</strong>
+            </div>
+            <div className="flex items-center gap-1">
+              <div className="min-w-0 flex-1 break-all text-xs leading-5 text-slate-600">
+                <span className="font-semibold">{refund && '환급 · '}{t.category}{monthsDiffer && ' · '+ledgerMonth(t)+'월 반영'}</span>
+                {t.memo && <span> · {t.memo}</span>}
+              </div>
+              {t.source === 'budget_one_click' ?
+                <Link to={`/input-income?month=${ledgerMonth(t)}`} className="shrink-0 py-2 text-xs font-bold text-blue-700">입금 관리</Link> :
+                <>
+                  <button disabled={!!edit} className="icon-btn" aria-label="거래 수정" onClick={()=>change({...t, month:ledgerMonth(t)})}><Pencil size={16}/></button>
+                  <button disabled={!!edit} className="icon-btn" aria-label="거래 삭제" onClick={()=>setDeleting(t)}><Trash2 size={16}/></button>
+                </>}
+            </div>
+          </article>}
+      </div>;
+    })}
+    {transactions.length > limit && <button className="w-full rounded-xl border bg-white p-3 text-sm font-bold" onClick={()=>setLimit(limit+30)}>더 보기 · {transactions.length-limit}건 남음</button>}
+    <ConfirmModal isOpen={!!deleting} title="거래 삭제" confirmText="삭제하기" onClose={()=>setDeleting(null)} onConfirm={remove}
+      message={deleting ? `${deleting.date} · ${deleting.subCategory || deleting.category}\n${deleting.type === '지출' && deleting.amount < 0 ? '환급' : deleting.type} ${won(Math.abs(deleting.amount))}을 삭제하시겠습니까?\n삭제한 거래는 복구할 수 없습니다.` : ''} />
+  </section>;
 }

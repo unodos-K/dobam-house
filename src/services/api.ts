@@ -122,13 +122,8 @@ export const getTransactions = async (year: number): Promise<Transaction[]> => {
 export const appendIncome = async (dataArray: IncomeInsert[]) => {
   if (USE_MOCK) return;
 
-  try {
-    const { error } = await supabase.from('incomes').insert(dataArray.map(normalizeCategoryFields));
-    if (error) throw error;
-  } catch (error) {
-    console.error('API Error (appendIncome):', error);
-    throw error;
-  }
+  const { error } = await supabase.from('incomes').insert(dataArray.map(normalizeCategoryFields));
+  if (error) throw error;
 };
 
 const createBatchId = () => {
@@ -220,13 +215,8 @@ export const cancelBudgetOneClick = async (batchId: string | null) => {
 export const appendExpense = async (dataArray: ExpenseInsert[]) => {
   if (USE_MOCK) return;
 
-  try {
-    const { error } = await supabase.from('expenses').insert(dataArray.map(normalizeCategoryFields));
-    if (error) throw error;
-  } catch (error) {
-    console.error('API Error (appendExpense):', error);
-    throw error;
-  }
+  const { error } = await supabase.from('expenses').insert(dataArray.map(normalizeCategoryFields));
+  if (error) throw error;
 };
 
 export const deleteTransaction = async (id: string, type: TransactionType) => {
@@ -278,8 +268,8 @@ export const updateTransaction = async (input: Transaction) => {
     const { id, type } = transaction;
     const table = type === '지출' ? 'expenses' : 'incomes';
     const updateData = type === '지출'
-      ? { date: transaction.date, category: transaction.category, subCategory: transaction.subCategory, amount: transaction.amount, memo: transaction.memo || '' }
-      : { date: transaction.date, category: transaction.category, subCategory: transaction.subCategory, amount: transaction.amount, memo: transaction.memo || '', source: transaction.source || 'manual', batch_id: transaction.batch_id || null };
+      ? { month: transaction.month, date: transaction.date, category: transaction.category, subCategory: transaction.subCategory, amount: transaction.amount, memo: transaction.memo || '' }
+      : { month: transaction.month, date: transaction.date, category: transaction.category, subCategory: transaction.subCategory, amount: transaction.amount, memo: transaction.memo || '', source: transaction.source || 'manual', batch_id: transaction.batch_id || null };
 
     const updateQuery = supabase.from(table).update(updateData).eq('id', id);
     const { data: updatedRows, error } = type === '수입'

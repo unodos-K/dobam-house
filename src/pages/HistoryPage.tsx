@@ -1,375 +1,173 @@
-import YearSelect from '../components/YearSelect';
-import { useYear } from '../store/useStore';
-import { monthInYear } from '../utils/budgetYear';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { getDashboard } from '../services/api';
-import { DashboardData, DashboardCategory } from '../types';
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, ChevronRight, RefreshCw, ShoppingBag, Bus, Umbrella, Wallet } from 'lucide-react';
+import YearSelect from '../components/YearSelect';
 import LoadingSpinner from '../components/LoadingSpinner';
 import DataLoadError from '../components/DataLoadError';
+import { useYear } from '../store/useStore';
+import { getBudgets, getDashboard } from '../services/api';
+import { monthInYear } from '../utils/budgetYear';
+import { accounts, summary, throughMonth, won } from '../utils/ledger';
+import type { Budget, DashboardData } from '../types';
 
-type ViewMode = 'month' | 'cumulative' | 'matrix' | 'annual';
+const modes = { month:'월별', cumulative:'누적', matrix:'월별 비교', annual:'연간 결산' };
+type Mode = keyof typeof modes;
+const months = Array.from({ length:12 }, (_,i) => String(i+1));
+const colors = ['#067c70','#4167bc','#bd6a1e'];
+
+function Breakdown({ data, plan, period, month, factor }: {
+  data: DashboardData[string]; plan: Budget[] | null; period: string; month: string; factor: number;
+}) {
+  const names = Array.from(new Set([...accounts, ...Object.keys(data)]));
+  return <div className="panel divide-y divide-slate-100">
+    {names.map((cat,index) => {
+      const group = data[cat];
+      const color = colors[index] || '#64748b';
+      const Icon = [ShoppingBag, Bus, Umbrella][index] || Wallet;
+      const expense = group?.totalExpense ?? 0;
+      const income = group?.totalIncome ?? 0;
+      const balance = income - expense;
+      const budget = (plan ?? []).filter(b => b.category===cat).reduce((s,b) => s+b.amount,0)*factor;
+      const over = budget > 0 && expense > budget;
+      const query = new URLSearchParams({month,category:cat});
+      return <details key={cat} className="breakdown">
+        <summary className="cursor-pointer list-none p-4">
+          <div className="flex items-center gap-2 text-sm">
+            <span className="rounded-lg p-2" style={{color,background:color+'10'}}><Icon size={17} /></span>
+            <strong className="mr-auto">{cat}</strong>
+            <span className="text-xs text-slate-500">{period} 잔액</span>
+            <b className={balance < 0 ? 'text-rose-700' : ''}>{won(balance)}</b>
+            <ChevronDown className="angle text-slate-400" size={15}/>
+          </div>
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 text-xs text-slate-600">
+            <span>지출 <b className="text-slate-900">{won(expense)}</b>{budget>0 && ' / '+won(budget)}</span>
+            <strong className={over ? 'text-rose-700' : 'text-slate-600'}>
+              {!plan ? '예산 조회 실패' : !budget ? '예산 미설정' : over ? won(expense-budget)+' 초과' : expense < 0 ? '환급 초과' : Math.round(expense/budget*100)+'% 사용'}
+            </strong>
+          </div>
+          {budget>0 && <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+            <div className="h-full rounded-full" style={{background: over ? '#e14253' : color,width:Math.max(0,Math.min(100,expense/budget*100))+'%'}} />
+          </div>}
+        </summary>
+        <div className="bg-slate-50 px-4 py-3 text-xs">
+          <div className="mb-2 flex justify-between text-sm font-bold"><span>수입 {won(income)}</span><span>지출 {won(expense)}</span></div>
+          {group?.items.slice().sort((a,b)=>b.expense-a.expense).map(item => (
+            <div key={item.name} className="border-t py-2">
+              <div className="flex justify-between gap-2"><strong className="break-all">{item.name.replace(/☑/g,'').trim()}</strong>
+                <span className={item.balance<0?'text-rose-700':''}>잔액 {won(item.balance)}</span></div>
+              <div className="mt-1 flex flex-wrap gap-x-4 text-slate-600"><span>수입 {won(item.income)}</span><span>지출 {won(item.expense)}</span></div>
+            </div>
+          ))}
+          {!group && <p className="py-2">이 기간에 등록한 거래가 없습니다.</p>}
+          {month && <div className="mt-1 flex gap-2">
+            {['지출','수입'].map(type => <Link className="flex-1 rounded-lg border bg-white py-2.5 text-center font-bold"
+              key={type} to={`/transactions?${query}&type=${type}`}>{type} 내역 보기</Link>)}
+          </div>}
+        </div>
+      </details>;
+    })}
+  </div>;
+}
 
 export default function HistoryPage() {
-  const year = useYear(state => state.year);
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [currentMonth, setMonth] = useState(() => monthInYear(year));
-  const [viewMode, setViewMode] = useState<ViewMode>('month');
-  const [expandedMonths, setExpandedMonths] = useState<string[]>([]);
-  const [expandedSubCats, setExpandedSubCats] = useState<string[]>([]);
-  
-  const toggleMonth = (m: string) => {
-    setExpandedMonths(prev => prev.includes(m) ? prev.filter(x => x !== m) : [...prev, m]);
-  };
-
-  const toggleSubCat = (m: string, cat: string) => {
-    const key = `${m}-${cat}`;
-    setExpandedSubCats(prev => prev.includes(key) ? prev.filter(x => x !== key) : [...prev, key]);
-  };
-  
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setLoadError(false);
+  const year = useYear(s => s.year);
+  const [data,setData] = useState<DashboardData>();
+  const [plan,setPlan] = useState<Budget[] | null>(null);
+  const [failed,setFailed] = useState(false);
+  const [refreshing,setRefreshing] = useState(false);
+  const [month,setMonth] = useState(() => monthInYear(year));
+  const [mode,setMode] = useState<Mode>('month');
+  const seq = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++seq.current;
+    setRefreshing(true);
     try {
-      setData(await getDashboard(year));
-    } catch {
-      setData(null);
-      setLoadError(true);
-    } finally {
-      setLoading(false);
-    }
-  }, [year]);
+      const [report,budgets] = await Promise.all([getDashboard(year),getBudgets(year).catch(()=>null)]);
+      if (seq.current!==request) return;
+      setData(report); setPlan(budgets); setFailed(false);
+    } catch { if (seq.current===request) setFailed(true); }
+    finally { if (seq.current===request) setRefreshing(false); }
+  },[year]);
+  useEffect(() => {
+    void load();
+    const refresh = () => { if (!document.hidden) void load(); };
+    document.addEventListener('visibilitychange',refresh);
+    return () => document.removeEventListener('visibilitychange',refresh);
+  },[load]);
+  if (!data) return failed ? <DataLoadError onRetry={load} isRetrying={refreshing} /> : <LoadingSpinner />;
+  const annual = mode==='annual' || mode==='matrix';
+  const period = annual ? '연간' : mode==='month' ? month+'월' : '1~'+month+'월';
+  const end = annual ? 12 : Number(month);
+  const cumulative = throughMonth(data,end);
+  const view = mode==='month' ? data[month] ?? {} : cumulative;
+  const totals = summary(view);
+  const available = summary(cumulative).balance;
+  const maxExpense = Math.max(...months.map(m=>summary(data[m]).expense),1);
+  const prevExpense = summary(data[Number(month)-1]).expense;
+  const diff = totals.expense - prevExpense;
+  const ledger = mode==='month' ? month : mode==='annual' ? '전체' : '';
 
-  useEffect(() => { void loadData(); }, [loadData]);
-
-  if (loading) {
-    return <LoadingSpinner text="내역 데이터를 불러오는 중..." />;
-  }
-
-  if (loadError) {
-    return <DataLoadError onRetry={loadData} isRetrying={loading} />;
-  }
-
-  // 1. 누적 데이터 계산 (1월부터 현재 선택된 월까지 합산)
-  const getCumulativeData = (): Record<string, DashboardCategory> => {
-    const result: Record<string, DashboardCategory> = {};
-    const maxMonth = Number(currentMonth);
-    
-    for (let m = 1; m <= maxMonth; m++) {
-      const monthStr = m.toString();
-      const monthData = data?.[monthStr];
-      if (!monthData) continue;
-      
-      for (const catName of Object.keys(monthData)) {
-        if (!result[catName]) {
-          result[catName] = { totalIncome: 0, totalExpense: 0, balance: 0, items: [] };
-        }
-        
-        const cat = monthData[catName];
-        result[catName].totalIncome += cat.totalIncome;
-        result[catName].totalExpense += cat.totalExpense;
-        result[catName].balance += cat.balance;
-        
-        cat.items.forEach(item => {
-          const existingItem = result[catName].items.find(i => i.name === item.name);
-          if (existingItem) {
-            existingItem.income += item.income;
-            existingItem.expense += item.expense;
-            existingItem.balance += item.balance;
-          } else {
-            result[catName].items.push({ ...item });
-          }
-        });
-      }
-    }
-    return result;
-  };
-
-  // 렌더링에 사용할 데이터 (이번 달 vs 누적)
-  const displayData = viewMode === 'annual' ? (data?.all || {}) : viewMode === 'cumulative' ? getCumulativeData() : (data?.[currentMonth] || {});
-  const categoriesList = Array.from(new Set(['교통비', '생활비', '예비비', ...Object.keys(data?.all || {})]));
-  const totals = Object.values(displayData).reduce((sum, cat) => ({
-    income: sum.income + cat.totalIncome, expense: sum.expense + cat.totalExpense
-  }), { income: 0, expense: 0 });
-  const hasDisplayData = categoriesList.some(category => displayData[category]);
-
-  // 카드 렌더러 (이번달 / 누적 뷰용)
-  const renderCardsView = () => (
-    <div className="space-y-5">
-      {!hasDisplayData && (
-        <div role="status" className="bg-white rounded-2xl border border-gray-100 p-5 text-center shadow-sm">
-          <p className="font-bold text-gray-800">
-            {viewMode === 'annual' ? `${year}년 1~12월에` : viewMode === 'month' ? `${currentMonth}월에` : `1월~${currentMonth}월에`} 등록된 수입·지출이 아직 없어요
-          </p>
-          <p className="mt-2 text-sm text-gray-500 break-keep">
-            내역을 입력하면 아래에 표시돼요. ‘—’는 등록된 내역이 없다는 뜻이며, 설정된 예산 금액은 예산 탭에서 확인할 수 있어요.
-          </p>
-          <div className="mt-4 flex justify-center gap-2">
-            <Link to="/input-income" className="rounded-xl bg-blue-50 px-4 py-2.5 text-sm font-bold text-blue-600 hover:bg-blue-100">
-              수입 입력
-            </Link>
-            <Link to="/input-expense" className="rounded-xl bg-red-50 px-4 py-2.5 text-sm font-bold text-red-600 hover:bg-red-100">
-              지출 입력
-            </Link>
-          </div>
-        </div>
-      )}
-      {categoriesList.map((category) => {
-        const catData = displayData[category];
-
-        return (
-          <div key={category} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-            {/* 요약 헤더 구역 */}
-            <div className="p-4 border-b border-gray-100 bg-gray-50/40">
-              <h2 className="font-bold text-lg text-gray-800 flex items-center gap-2 mb-3">
-                {category === '교통비' && '🚗'}
-                {category === '생활비' && '🛒'}
-                {category === '예비비' && '💡'}
-                {category}
-              </h2>
-              
-              <div className="grid grid-cols-3 gap-2">
-                <div className="bg-white p-2.5 rounded-xl border border-gray-100 text-center shadow-[0_2px_4px_rgba(0,0,0,0.02)]">
-                  <p className="text-[10px] text-gray-500 font-semibold mb-1">수입/예산</p>
-                  <p className={`text-[13px] font-bold truncate ${catData ? 'text-blue-500' : 'text-gray-400'}`}>{catData?.totalIncome.toLocaleString() ?? '—'}</p>
-                </div>
-                <div className="bg-white p-2.5 rounded-xl border border-gray-100 text-center shadow-[0_2px_4px_rgba(0,0,0,0.02)]">
-                  <p className="text-[10px] text-gray-500 font-semibold mb-1">지출</p>
-                  <p className={`text-[13px] font-bold truncate ${catData ? 'text-red-500' : 'text-gray-400'}`}>{catData?.totalExpense.toLocaleString() ?? '—'}</p>
-                </div>
-                <div className={`p-2.5 rounded-xl border text-center shadow-[0_2px_4px_rgba(0,0,0,0.02)] ${!catData ? 'bg-gray-50 border-gray-100' : catData.balance >= 0 ? 'bg-green-50/50 border-green-100' : 'bg-red-50/50 border-red-100'}`}>
-                  <p className="text-[10px] text-gray-600 font-semibold mb-1">잔액</p>
-                  <p className={`text-[13px] font-bold truncate ${!catData ? 'text-gray-400' : catData.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                    {catData?.balance.toLocaleString() ?? '—'}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* 등록된 내역이 없으면 빈 표 대신 안내를 표시 */}
-            {!catData || catData.items.length === 0 ? (
-              <p className="p-4 text-center text-xs text-gray-500">아직 등록된 내역이 없어요.</p>
-            ) : (
-              <div className="p-4 space-y-0.5">
-                <div className="flex justify-between items-center text-[10px] text-gray-400 font-semibold mb-2 px-1 text-center">
-                  <span className="w-[70px]">항목</span>
-                  <div className="flex gap-1 flex-1 justify-center">
-                    <span className="flex-1">수입</span>
-                    <span className="flex-1">지출</span>
-                    <span className="flex-1">잔액</span>
-                  </div>
-                </div>
-              
-                {catData.items.map((item, idx) => (
-                  <div key={idx} className="flex justify-between items-center text-xs py-1.5 px-1 rounded hover:bg-gray-50 transition-colors text-center">
-                    <span className="font-medium text-gray-700 w-[70px] whitespace-normal break-keep">{item.name.replace(/☑/g, '').trim()}</span>
-                    <div className="flex gap-1 flex-1 justify-center font-medium">
-                      <span className="text-blue-500 flex-1 whitespace-nowrap">{item.income === 0 ? '-' : item.income.toLocaleString()}</span>
-                      <span className="text-red-500 flex-1 whitespace-nowrap">{item.expense === 0 ? '-' : item.expense.toLocaleString()}</span>
-                      <span className={`flex-1 whitespace-nowrap ${item.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                        {item.balance === 0 ? '-' : item.balance.toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
-
-  // 월별 요약 뷰 렌더러
-  const renderMonthlySummaryView = () => {
-    const months = Array.from({length: 12}, (_, i) => (i + 1).toString());
-    
-    return (
-      <div className="space-y-3">
-        {months.map(m => {
-          let totalIncome = 0;
-          let totalExpense = 0;
-          const monthData = data?.[m];
-          
-          if (monthData) {
-            Object.values(monthData).forEach(cat => {
-              totalIncome += cat.totalIncome;
-              totalExpense += cat.totalExpense;
-            });
-          }
-          
-          const balance = totalIncome - totalExpense;
-          const isSurplus = balance >= 0;
-          const hasData = totalIncome > 0 || totalExpense > 0;
-          const isMonthExpanded = expandedMonths.includes(m);
-
-          return (
-            <div key={m} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-              <div 
-                className="p-4 flex items-center justify-between hover:bg-gray-50 transition-colors cursor-pointer"
-                onClick={() => hasData && toggleMonth(m)}
-              >
-                <div className="flex items-center gap-3">
-                  {/* 흑자/적자 시각적 마커 */}
-                  <div className="relative flex h-3 w-3 shrink-0">
-                    {hasData && (
-                      <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-40 ${isSurplus ? 'bg-green-400' : 'bg-red-400'}`}></span>
-                    )}
-                    <span className={`relative inline-flex rounded-full h-3 w-3 ${
-                      !hasData ? 'bg-gray-200' : (isSurplus ? 'bg-green-500' : 'bg-red-500')
-                    }`}></span>
-                  </div>
-                  <span className="font-bold text-gray-800 text-[15px]">{m}월</span>
-                </div>
-                
-                <div className="flex flex-col text-right gap-1 min-w-[120px]">
-                  <div className="text-[12px] font-medium text-gray-500 flex justify-between gap-4">
-                    <span>수입</span>
-                    <span className="text-blue-500">{totalIncome === 0 ? '-' : totalIncome.toLocaleString()}</span>
-                  </div>
-                  <div className="text-[12px] font-medium text-gray-500 flex justify-between gap-4">
-                    <span>지출</span>
-                    <span className="text-red-500">{totalExpense === 0 ? '-' : totalExpense.toLocaleString()}</span>
-                  </div>
-                  <div className="border-t border-gray-100 my-0.5"></div>
-                  <div className={`text-[13px] font-bold flex justify-between gap-4 ${!hasData ? 'text-gray-400' : (isSurplus ? 'text-green-600' : 'text-red-600')}`}>
-                    <span className={!hasData ? 'text-gray-400' : 'text-gray-600'}>합계</span>
-                    <span>{hasData && isSurplus ? '+' : ''}{balance === 0 ? '-' : balance.toLocaleString()}</span>
-                  </div>
-                </div>
-              </div>
-              
-              {/* 1단계 아코디언 (대분류) */}
-              {isMonthExpanded && monthData && (
-                <div className="border-t border-gray-100 bg-gray-50/40">
-                  {categoriesList.map(category => {
-                    const catData = monthData[category];
-                    if (!catData || (catData.totalIncome === 0 && catData.totalExpense === 0)) return null;
-                    
-                    const isSubExpanded = expandedSubCats.includes(`${m}-${category}`);
-                    const catBalance = catData.balance;
-                    
-                    return (
-                      <div key={category} className="border-b border-gray-100 last:border-0">
-                        {/* 대분류 헤더 (클릭 시 세부 항목 토글) */}
-                        <div 
-                          className="px-4 py-3 flex items-center justify-between cursor-pointer hover:bg-gray-100 transition-colors"
-                          onClick={() => toggleSubCat(m, category)}
-                        >
-                          <div className="flex items-center gap-2 w-[70px]">
-                            <span className="text-[13px] font-bold text-gray-700 whitespace-normal break-keep text-center w-full">
-                              {category === '교통비' && '🚗 '}
-                              {category === '생활비' && '🛒 '}
-                              {category === '예비비' && '💡 '}
-                              {category}
-                            </span>
-                          </div>
-                          <div className="flex gap-1 flex-1 justify-center text-center text-[12px] font-medium">
-                            <span className="flex-1 text-blue-500 whitespace-nowrap">{catData.totalIncome === 0 ? '-' : catData.totalIncome.toLocaleString()}</span>
-                            <span className="flex-1 text-red-500 whitespace-nowrap">{catData.totalExpense === 0 ? '-' : catData.totalExpense.toLocaleString()}</span>
-                            <span className={`flex-1 font-bold whitespace-nowrap ${catBalance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                              {catBalance === 0 ? '-' : catBalance.toLocaleString()}
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* 2단계 아코디언 (세부 항목 내역) */}
-                        {isSubExpanded && (
-                          <div className="px-4 pb-3 pt-1 bg-white">
-                            <div className="flex justify-between items-center text-[10px] text-gray-400 font-semibold mb-1 px-1 text-center">
-                              <span className="w-[70px]">세부 항목</span>
-                              <div className="flex gap-1 flex-1 justify-center">
-                                <span className="flex-1">수입</span>
-                                <span className="flex-1">지출</span>
-                                <span className="flex-1">잔액</span>
-                              </div>
-                            </div>
-                            <div className="space-y-0.5">
-                              {catData.items.map((item, idx) => (
-                                <div key={idx} className="flex justify-between items-center text-[11px] py-1 px-1 rounded hover:bg-gray-50 transition-colors text-center">
-                                  <span className="font-medium text-gray-600 w-[70px] whitespace-normal break-keep">
-                                    <span className="text-gray-300 mr-1">└</span>
-                                    {item.name.replace(/☑/g, '').trim()}
-                                  </span>
-                                  <div className="flex gap-1 flex-1 justify-center">
-                                    <span className="text-blue-500/80 flex-1 whitespace-nowrap">{item.income === 0 ? '-' : item.income.toLocaleString()}</span>
-                                    <span className="text-red-500/80 flex-1 whitespace-nowrap">{item.expense === 0 ? '-' : item.expense.toLocaleString()}</span>
-                                    <span className={`flex-1 whitespace-nowrap ${item.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                                      {item.balance === 0 ? '-' : item.balance.toLocaleString()}
-                                    </span>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
+  return <div className="pb-6">
+    <header className="screen-head space-y-3">
+      <div className="flex items-center gap-2">
+        <h1 className="mr-auto text-xl font-extrabold tracking-tight">도밤하우스</h1>
+        <button className="icon-btn" disabled={refreshing} onClick={load} aria-label="대시보드 새로고침"><RefreshCw className={refreshing?'animate-spin':''} size={16}/></button>
+        <YearSelect />
+        {!annual && <select className="period" aria-label="조회 월" value={month} onChange={e=>setMonth(e.target.value)}>
+          {months.map(m=><option key={m} value={m}>{m}월</option>)}
+        </select>}
       </div>
-    );
-  };
-
-  return (
-    <div className="pb-24 bg-gray-50/30">
-      <header className="sticky top-0 z-40 bg-[#f8f9fa]/90 backdrop-blur-md px-4 pt-8 pb-4 mb-4 border-b border-gray-100/80 flex flex-col gap-4 shadow-sm">
-        <div className="flex justify-between items-end">
-          <div>
-            <h1 className="text-2xl font-bold text-text">내역 조회</h1>
-            <p className="text-text-light text-sm mt-1">
-              {viewMode === 'month' ? `${currentMonth}월 전체 요약` : viewMode === 'cumulative' ? `1월~${currentMonth}월 누적 결산` : viewMode === 'annual' ? '1월부터 12월까지의 전체 거래' : '연간 월별 지출 흐름'}
-            </p>
-          </div>
-          <div className="flex gap-1">
-            <YearSelect />
-            {(viewMode === 'month' || viewMode === 'cumulative') && (
-              <select aria-label="조회 월" className="rounded-xl border bg-white p-2 text-sm font-bold"
-                value={currentMonth} onChange={e => setMonth(e.target.value)}>
-                {Array.from({ length: 12 }, (_, i) => <option key={i} value={i+1}>{i+1}월</option>)}
-              </select>
-            )}
-          </div>
-        </div>
-
-        {/* 뷰 모드 전환 탭 */}
-        <div className="flex p-1 bg-gray-100 rounded-xl w-full">
-          {(['month', 'cumulative', 'matrix', 'annual'] as ViewMode[]).map((mode) => (
-            <button
-              key={mode}
-              onClick={() => setViewMode(mode)}
-              className={`flex-1 py-2 text-sm font-bold rounded-lg transition-all duration-200 ${
-                viewMode === mode 
-                  ? 'bg-white text-gray-800 shadow-sm' 
-                  : 'text-gray-500 hover:text-gray-700'
-              }`}
-            >
-              {mode === 'month' ? '월별' : mode === 'cumulative' ? '누적' : mode === 'annual' ? '연간 결산' : '월별 지출'}
-            </button>
-          ))}
-        </div>
-      </header>
-
-      <div className="px-4">
-        {viewMode === 'annual' && (
-          <section className="mb-5 rounded-2xl bg-[#40583c] p-5 text-white shadow-sm">
-            <h2 className="text-sm font-bold">{year}년 결산 · 수입 − 지출</h2>
-            <p className="mt-1 text-2xl font-bold tabular-nums">{(totals.income - totals.expense).toLocaleString()}원</p>
-            <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-white/30 pt-3 text-sm">
-              <div><dt>총수입</dt><dd className="font-bold">{totals.income.toLocaleString()}원</dd></div>
-              <div><dt>총지출</dt><dd className="font-bold">{totals.expense.toLocaleString()}원</dd></div>
-            </dl>
-            <p className="mt-3 text-xs text-white/80">정기 예산 입금은 수입에 포함됩니다. 전년도 잔액은 제외합니다.</p>
-          </section>
-        )}
-        {viewMode === 'matrix' ? renderMonthlySummaryView() : renderCardsView()}
+      <div className="segments">
+        {(Object.keys(modes) as Mode[]).map(key=><button key={key} aria-pressed={key===mode}
+          onClick={()=>{ setMode(key); window.scrollTo(0,0); }}>{modes[key]}</button>)}
       </div>
-    </div>
-  );
+    </header>
+    <main className="space-y-4 p-4">
+      {failed && <p role="alert" className="text-sm text-amber-800">새로고침하지 못해 이전 잔액을 표시합니다.</p>}
+      <section className="summary-card">
+        <h2 className="text-sm font-medium text-emerald-100">{annual ? year+'년 결산' : month+'월까지 누적 잔액'}</h2>
+        <strong className="mt-1 block text-[29px] font-extrabold tracking-tight">{won(available)}</strong>
+        {mode==='month' && <div className="mt-1 text-sm text-emerald-50">{month}월 순증감 {totals.balance>0?'+':''}{won(totals.balance)}</div>}
+        <div className="mt-4 grid grid-cols-2 gap-2 border-t border-white/20 pt-3">
+          {(['수입','지출'] as const).map((type,i)=>{
+            const Icon = i ? ArrowUpRight : ArrowDownLeft;
+            const body = <><span className="flex items-center gap-1 text-xs text-slate-100">
+              <Icon size={15} className={i?'text-rose-200':'text-teal-200'}/>{period} {type}{ledger && <ChevronRight size={12}/>}</span>
+              <strong className="mt-1 block text-base">{won(i ? totals.expense : totals.income)}</strong></>;
+            return ledger ? <Link key={type} to={`/transactions?month=${ledger}&type=${type}`}>{body}</Link> : <div key={type}>{body}</div>;
+          })}
+        </div>
+      </section>
+      {mode === 'matrix' ? <>
+        <h2 className="text-base font-bold">월별 지출 비교</h2>
+        <div className="panel divide-y px-4">
+          {months.map(m=>{
+            const sum = summary(data[m]);
+            return <button key={m} className="block w-full py-3 text-left" onClick={()=>{ setMonth(m); setMode('month'); window.scrollTo(0,0); }}>
+              <span className="flex items-center gap-3 text-sm font-bold"><span className="w-8">{m}월</span>
+                <span className="h-2 flex-1 overflow-hidden rounded-lg bg-slate-100">
+                  <span className="block h-full rounded-lg bg-rose-400" style={{width:Math.max(0,sum.expense)/maxExpense*100+'%'}}/>
+                </span>{data[m]?won(sum.expense):'기록 없음'}<ChevronRight size={14}/></span>
+              {data[m] && <span className="mt-1.5 flex justify-between text-xs text-slate-500">수입 {won(sum.income)}<span>순증감 {won(sum.balance)}</span></span>}
+            </button>;
+          })}
+        </div>
+      </> : <>
+        {mode==='month' && <>
+          <div className="grid grid-cols-2 gap-2">
+            <Link className="quick-link bg-rose-50 text-rose-700" to={'/input-expense?month='+month}><ArrowUpRight size={18}/>지출 입력</Link>
+            <Link className="quick-link bg-blue-50 text-blue-700" to={'/input-income?month='+month}><ArrowDownLeft size={18}/>수입 입력</Link>
+          </div>
+          {!data[month] ? <p className="text-sm text-slate-600">{month}월에 등록된 내역이 없습니다.</p> :
+            data[Number(month)-1] && <p className="text-sm text-slate-600">{Number(month)-1}월 전체 지출과 비교해 <b>{diff ? won(Math.abs(diff))+(diff>0?' 더 썼습니다.':' 덜 썼습니다.') : '같은 금액을 썼습니다.'}</b></p>}
+        </>}
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold">{period} 분류별 잔액과 예산</h2>
+          <Link to="/budget" className="py-1 text-sm font-bold text-teal-800">예산 보기 ›</Link>
+        </div>
+        <Breakdown key={mode+month} data={view} plan={plan} period={period} month={ledger} factor={mode==='month'?1:end} />
+      </>}
+      <p className="text-xs leading-5 text-slate-500">잔액은 정기 예산 입금을 포함한 수입에서 지출을 뺀 금액입니다. 누적 잔액은 선택한 연도의 1월부터 선택한 기간까지 합산합니다. 예산 사용률은 해당 기간의 편성액을 기준으로 합니다.</p>
+    </main>
+  </div>;
 }

@@ -33,7 +33,7 @@ export default function AuthPage({ onLogin }: AuthPageProps) {
         
         <form onSubmit={handleSubmit} className="space-y-6">
           <div className="space-y-3 text-left">
-            <label className="block text-sm font-semibold text-gray-700 ml-1">
+            <label htmlFor="access-year" className="block text-sm font-semibold text-gray-700 ml-1">
               우리가 결혼한 연도는? <span className="text-pink-500">*</span>
             </label>
             <div className="relative">
@@ -41,7 +41,7 @@ export default function AuthPage({ onLogin }: AuthPageProps) {
                 <Lock size={18} className="text-gray-400" />
               </div>
               <input
-                type="tel"
+                id="access-year" type="password" inputMode="numeric" autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="연도 4자리 입력"
@@ -53,7 +53,7 @@ export default function AuthPage({ onLogin }: AuthPageProps) {
               />
             </div>
             {error && (
-              <p className="text-xs text-red-500 font-medium ml-1 animate-in slide-in-from-top-1">
+              <p role="alert" className="text-xs text-red-500 font-medium ml-1 animate-in slide-in-from-top-1">
                 연도가 올바르지 않습니다. 다시 입력해주세요!
               </p>
             )}

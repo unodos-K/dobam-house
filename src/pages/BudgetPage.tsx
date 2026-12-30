@@ -262,7 +262,7 @@ export default function BudgetPage() {
 
   return (
     <div className="pb-20 bg-gray-50/30" onClick={handleBackgroundClick}>
-      <header className="sticky top-0 z-40 bg-[#f8f9fa]/90 backdrop-blur-md px-4 pt-8 pb-4 mb-4 border-b border-gray-100/80 shadow-sm flex flex-col gap-1">
+      <header className="screen-head mb-4">
         <div className="flex justify-between items-end">
           <div>
             <h1 className="text-2xl font-bold text-gray-800">예산 관리</h1>
@@ -287,7 +287,7 @@ export default function BudgetPage() {
           <button onClick={() => void loadData()} className="p-2 font-bold text-primary">새로고침</button>
         </div>
         {legacy === null && <p role="alert" className="text-sm text-red-600">이 기기의 이전 예산을 읽지 못했습니다. 공유 예산은 정상적으로 조회했습니다.</p>}
-        <button className="w-full rounded-xl bg-primary px-3 py-3 font-bold text-white"
+        <button className="cta"
           onClick={() => setEditing(true)}>{year}년 예산 {revision ? '수정' : legacy?.length ? '확인 후 공유' : '편성'}</button>
         {revision > 0 && (
           <a className="block rounded-xl border bg-white p-2 text-center text-sm font-bold text-primary"
@@ -364,7 +364,13 @@ export default function BudgetPage() {
           return (
             <div key={group.category} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden transition-all">
               {/* 아코디언 헤더 (대분류 '항') - 1줄 배치로 공간 절약 */}
-              <div 
+              <div
+                role="button" tabIndex={0} aria-expanded={isExpanded}
+                onKeyDown={e => {
+                  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault(); toggleCategory(group.category);
+                  }
+                }}
                 className="px-4 py-3 cursor-pointer hover:bg-gray-50 transition-colors"
                 onClick={() => toggleCategory(group.category)}
               >
@@ -381,13 +387,13 @@ export default function BudgetPage() {
                     {/* 은행/계좌 및 복사 버튼 (텍스트 줄임 적용) */}
                     <div className="flex items-center text-[11px] text-text-light whitespace-nowrap overflow-hidden">
                       <span className="truncate max-w-[80px] sm:max-w-[120px]">{group.bank} {group.account}</span>
-                      <button
+                      {group.account && <button
                         onClick={(e) => handleCopy(e, group.account)}
-                        className="ml-1 p-1 hover:text-primary transition-colors bg-gray-100 rounded-md flex items-center justify-center shrink-0"
+                        className="ml-1 p-2 hover:text-primary transition-colors bg-gray-100 rounded-md flex items-center justify-center shrink-0"
                         aria-label="계좌 복사"
                       >
-                        <Copy size={10} />
-                      </button>
+                        <Copy size={15} />
+                      </button>}
                     </div>
                   </div>
                   
