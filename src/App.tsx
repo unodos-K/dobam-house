@@ -1,3 +1,4 @@
+import { useYear } from './store/useStore';
 import { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import BottomNav from './components/BottomNav';
@@ -9,6 +10,7 @@ import TransactionsPage from './pages/TransactionsPage';
 import AuthPage from './pages/AuthPage';
 
 function App() {
+  const year = useYear(state => state.year);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
 
@@ -31,7 +33,7 @@ function App() {
   return (
     <Router>
       <div className="pb-16 min-h-[100dvh] bg-gray-50/30">
-        <Routes>
+        <Routes key={year}>
           <Route path="/" element={<Navigate to="/history" replace />} />
           <Route path="/history" element={<HistoryPage />} />
           <Route path="/budget" element={<BudgetPage />} />

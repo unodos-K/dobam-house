@@ -1,3 +1,5 @@
+import { readPlan, type BudgetPlan } from '../utils/annualPlan';
+import { FIRST_YEAR } from '../utils/budgetYear';
 import { supabase } from '../lib/supabase';
 import { normalizeCategoryFields, normalizeCategoryLabel } from '../utils/categoryLabels';
 import { Transaction, Budget, DashboardData, BudgetOneClickStatus, IncomeInsert, ExpenseInsert, TransactionType } from '../types';
@@ -27,7 +29,7 @@ const mockBudgets: Budget[] = [
   { category: '도밤이', bank: '카카오뱅크', account: '3333-01-1234567', subCategory: '병원비', amount: 50000 },
 ];
 
-export const getBudgets = async (): Promise<Budget[]> => {
+const legacyBudgets = async (): Promise<Budget[]> => {
   if (USE_MOCK) return mockBudgets;
 
   try {
@@ -50,15 +52,43 @@ export const getBudgets = async (): Promise<Budget[]> => {
   }
 };
 
-export const getTransactions = async (): Promise<Transaction[]> => {
-  if (USE_MOCK) return getMockData();
+export async function getPlan(year: number): Promise<BudgetPlan> {
+  if (year === FIRST_YEAR) return { items: await legacyBudgets(), revision: 0 };
+  const data = readPlan(year);
+  if (!data.items.length) return data;
+
+  // Keep bank details in the original table, never in the editable plan.
+  const accounts = await legacyBudgets();
+  const items = data.items.map(row => {
+    const account = accounts.find(a => (a.category === '헌금' ? '곳간' : a.category) === row.category);
+    return { ...normalizeCategoryFields(row), bank: account?.bank || '', account: account?.account || '' };
+  });
+  return { items, revision: data.revision };
+}
+
+export const getBudgets = async (year: number) => (await getPlan(year)).items;
+
+// All legacy records belong to the 2026 ledger, including one malformed historical date.
+const startOfYear = (year: number) => year === FIRST_YEAR ? '0001-01-01' : `${year}-01-01`;
+const endOfYear = (year: number) => `${year + 1}-01-01`;
+
+async function readYear(table: 'incomes' | 'expenses', year: number) {
+  const rows = [];
+  const pageSize = 500;
+  for (;;) {
+    const { data, error, count } = await supabase.from(table).select('*', { count: 'exact' })
+      .gte('date', startOfYear(year)).lt('date', endOfYear(year)).order('id').range(rows.length, rows.length + pageSize - 1);
+    if (error) throw error;
+    rows.push(...data);
+    if (!data.length || rows.length >= (count ?? Infinity)) return rows;
+  }
+}
+
+export const getTransactions = async (year: number): Promise<Transaction[]> => {
+  if (USE_MOCK) return getMockData().filter(t => Number(t.date.slice(0, 4)) === year);
 
   try {
-    const { data: expenses, error: expError } = await supabase.from('expenses').select('*');
-    if (expError) throw expError;
-
-    const { data: incomes, error: incError } = await supabase.from('incomes').select('*');
-    if (incError) throw incError;
+    const [expenses, incomes] = await Promise.all([readYear('expenses', year), readYear('incomes', year)]);
 
     const formattedExpenses = (expenses || []).map(e => ({
       ...normalizeCategoryFields(e),
@@ -107,9 +137,9 @@ const createBatchId = () => {
   throw new Error('이 환경에서는 안전한 원클릭 batch ID를 생성할 수 없습니다.');
 };
 
-export const getBudgetOneClickStatus = async (month: string, category: string): Promise<BudgetOneClickStatus> => {
+export const getBudgetOneClickStatus = async (year: number, month: string, category: string): Promise<BudgetOneClickStatus> => {
   if (USE_MOCK) {
-    const rows = getMockData().filter(t => t.type === '수입' && t.date.slice(5, 7) === month.padStart(2, '0') && t.category === category);
+    const rows = (await getTransactions(year)).filter(t => t.type === '수입' && (t.month || String(Number(t.date.slice(5, 7)))) === month && t.category === category);
     const active = rows.find(t => t.source === 'budget_one_click' && t.batch_id);
     return { activeBatchId: active?.batch_id || null, legacyUnmanaged: false };
   }
@@ -118,6 +148,7 @@ export const getBudgetOneClickStatus = async (month: string, category: string): 
     const { data, error } = await supabase
       .from('incomes')
       .select('batch_id, amount, memo, source')
+      .gte('date', startOfYear(year)).lt('date', endOfYear(year))
       .eq('month', month)
       .eq('category', normalizeCategoryLabel(category))
       .eq('source', 'budget_one_click');
@@ -137,39 +168,32 @@ export const getBudgetOneClickStatus = async (month: string, category: string): 
 };
 
 export const createBudgetOneClick = async (input: Omit<IncomeInsert, 'source' | 'batch_id' | 'subCategory' | 'amount'>) => {
+  const year = Number(input.date.slice(0, 4));
+  const category = normalizeCategoryLabel(input.category);
+  const slot = ['교통비', '생활비', '예비비'].indexOf(category);
+  if (slot < 0 || !/^(?:[1-9]|1[0-2])$/.test(input.month) || !Number.isInteger(year) || year < FIRST_YEAR) {
+    throw new Error('잘못된 연도 또는 입금 항목입니다.');
+  }
+  const status = await getBudgetOneClickStatus(year, input.month, category);
+  if (status.activeBatchId || status.legacyUnmanaged) throw new Error('활성 원클릭 입금이 이미 존재합니다.');
   const batchId = createBatchId();
-  if (USE_MOCK) {
-    const mockRows = getMockData();
-    const rows = mockRows.filter(t => t.type === '수입' && t.source === 'budget_one_click' && t.batch_id && t.date.slice(5, 7) === input.month.padStart(2, '0') && t.category === input.category);
-    if (rows.length > 0) throw new Error('활성 원클릭 입금이 이미 존재합니다.');
-    saveMockData([...mockRows, {
-      id: batchId,
-      date: input.date,
-      type: '수입',
-      category: input.category,
-      subCategory: input.category,
-      memo: input.memo,
-      content: input.memo,
-      amount: 0,
-      source: 'budget_one_click',
-      batch_id: batchId
-    }]);
-    return batchId;
-  }
+  const budgets = (await getBudgets(year)).filter(b => b.category === category && b.amount > 0);
+  if (!budgets.length) throw new Error('저장된 입금 예산이 없습니다.');
 
-  try {
-    const { error } = await supabase.rpc('create_budget_one_click', {
-      p_month: input.month,
-      p_date: input.date,
-      p_category: normalizeCategoryLabel(input.category),
-      p_batch_id: batchId
-    });
+  // The legacy RPC checks month only. Reserve one unique primary key per ledger slot
+  // so simultaneous requests for the same year/month/category cannot both commit.
+  const slotId = `dbab0000-0000-8000-8000-${year}${input.month.padStart(2, '0')}00000${slot}`;
+  const rows = budgets.map((b, index) => ({
+    ...input, category, subCategory: b.subCategory, amount: b.amount,
+    id: index === 0 ? slotId : createBatchId(), source: 'budget_one_click' as const, batch_id: batchId
+  }));
+  if (USE_MOCK) {
+    saveMockData([...getMockData(), ...rows.map(row => ({ ...row, type: '수입' as const, content: row.memo }))]);
+  } else {
+    const { error } = await supabase.from('incomes').insert(rows);
     if (error) throw error;
-    return batchId;
-  } catch (error) {
-    console.error('API Error (createBudgetOneClick):', error);
-    throw error;
   }
+  return batchId;
 };
 
 export const cancelBudgetOneClick = async (batchId: string | null) => {
@@ -266,25 +290,9 @@ export const updateTransaction = async (input: Transaction) => {
   }
 };
 
-export const getDashboard = async (): Promise<DashboardData> => {
-  if (USE_MOCK) {
-    // 기존 모크 리턴
-    return {}; 
-  }
-
+export const getDashboard = async (year: number): Promise<DashboardData> => {
   try {
-    // We need month, so let's fetch raw tables directly or use getTransactions
-    const { data: expenses, error: expError } = await supabase.from('expenses').select('*');
-    if (expError) throw expError;
-
-    const { data: incomes, error: incError } = await supabase.from('incomes').select('*');
-    if (incError) throw incError;
-    
-    const all = [
-      ...(expenses || []).map(e => ({ ...normalizeCategoryFields(e), type: '지출' })),
-      ...(incomes || []).map(i => ({ ...normalizeCategoryFields(i), type: '수입' }))
-    ];
-
+    const all = await getTransactions(year);
     const dashboard: DashboardData = {};
 
     all.forEach(t => {

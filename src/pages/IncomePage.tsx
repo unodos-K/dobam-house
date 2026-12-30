@@ -1,3 +1,6 @@
+import YearSelect from '../components/YearSelect';
+import { useYear } from '../store/useStore';
+import { dateInYear, monthInYear, inYear, yearBounds } from '../utils/budgetYear';
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { getBudgets, getDashboard, appendIncome, getBudgetOneClickStatus, createBudgetOneClick, cancelBudgetOneClick } from '../services/api';
 import { Budget, DashboardData, BudgetOneClickStatus } from '../types';
@@ -11,6 +14,7 @@ import { getDefaultSubCategory, getSubOptionsByCategory } from '../utils/budgetC
 const BUDGET_CATEGORIES = ['교통비', '생활비', '예비비'] as const;
 
 export default function IncomePage() {
+  const year = useYear(state => state.year);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [oneClickStatuses, setOneClickStatuses] = useState<Record<string, BudgetOneClickStatus>>({});
@@ -33,8 +37,8 @@ export default function IncomePage() {
     onConfirm: () => {}
   });
 
-  const [budgetMonth, setBudgetMonth] = useState((new Date().getMonth() + 1).toString());
-  const today = new Date().toISOString().split('T')[0];
+  const [budgetMonth, setBudgetMonth] = useState(monthInYear(year));
+  const today = dateInYear(year);
   const [oneClickDate, setOneClickDate] = useState(today);
 
   interface IncomeRow {
@@ -68,9 +72,9 @@ export default function IncomePage() {
     setLoadError(false);
     try {
       const [budgetData, dashboard, statuses] = await Promise.all([
-        getBudgets(),
-        getDashboard(),
-        Promise.all(BUDGET_CATEGORIES.map(category => getBudgetOneClickStatus(budgetMonth, category)))
+        getBudgets(year),
+        getDashboard(year),
+        Promise.all(BUDGET_CATEGORIES.map(category => getBudgetOneClickStatus(year, budgetMonth, category)))
       ]);
       setBudgets(budgetData);
       setIncomeRows(prev => prev.map(row => {
@@ -88,7 +92,7 @@ export default function IncomePage() {
     } finally {
       setInitialLoading(false);
     }
-  }, [budgetMonth]);
+  }, [budgetMonth, year]);
 
   useEffect(() => { void loadData(); }, [loadData]);
 
@@ -103,8 +107,8 @@ export default function IncomePage() {
   const refreshData = async () => {
     try {
       const [dashboard, statuses] = await Promise.all([
-        getDashboard(),
-        Promise.all(BUDGET_CATEGORIES.map(category => getBudgetOneClickStatus(budgetMonth, category)))
+        getDashboard(year),
+        Promise.all(BUDGET_CATEGORIES.map(category => getBudgetOneClickStatus(year, budgetMonth, category)))
       ]);
       setDashboardData(dashboard);
       setOneClickStatuses(Object.fromEntries(BUDGET_CATEGORIES.map((category, index) => [category, statuses[index]])));
@@ -123,13 +127,13 @@ export default function IncomePage() {
     const targetBudgets = budgets.filter(b => b.category === categoryName);
     const status = oneClickStatuses[categoryName];
     
-    if (targetBudgets.length === 0) {
+    if (!status?.activeBatchId && !targetBudgets.some(b => b.amount > 0)) {
       showToast(`${categoryName}에 해당하는 예산 항목이 없습니다.`);
       return;
     }
 
-    if (!oneClickDate) {
-      alert('날짜를 먼저 입력해주세요.');
+    if (!inYear(oneClickDate, year)) {
+      showToast(`${year}년 날짜를 선택해 주세요.`);
       return;
     }
 
@@ -142,7 +146,7 @@ export default function IncomePage() {
       setConfirmConfig({
         isOpen: true,
         title: '정기예산 입금 취소',
-        message: `${budgetMonth}월 ${categoryName} 원클릭 입금 내역을 삭제하시겠습니까?`,
+        message: `${year}년 ${budgetMonth}월 ${categoryName} 원클릭 입금 내역을 삭제하시겠습니까?`,
         confirmText: '입금 취소',
         onConfirm: async () => {
           setConfirmConfig(prev => ({ ...prev, isOpen: false }));
@@ -164,7 +168,7 @@ export default function IncomePage() {
     setConfirmConfig({
       isOpen: true,
       title: '정기예산 일괄 입금',
-      message: `${budgetMonth}월 ${categoryName} 예산을 일괄 입금하시겠습니까?`,
+      message: `${year}년 ${budgetMonth}월 ${categoryName} 예산 ${targetBudgets.reduce((sum, item) => sum + item.amount, 0).toLocaleString()}원을 입금하시겠습니까?`,
       confirmText: '일괄 입금',
       onConfirm: async () => {
         setConfirmConfig(prev => ({ ...prev, isOpen: false }));
@@ -237,10 +241,10 @@ export default function IncomePage() {
   const handleIncomeSubmit = async () => {
     const invalidRow = incomeRows.find(r => {
       const options = getSubOptionsByCategory(budgets, r.category);
-      return !r.category || !r.subCategory || !options.includes(r.subCategory) || !parseAmount(r.amount);
+      return !inYear(r.date, year) || !r.category || !r.subCategory || !options.includes(r.subCategory) || !parseAmount(r.amount);
     });
     if (invalidRow) {
-      showToast('모든 항목의 세부 분류와 금액을 올바르게 입력해주세요.');
+      showToast(`${year}년 날짜와 세부 분류, 금액을 확인해 주세요.`);
       return;
     }
 
@@ -257,7 +261,7 @@ export default function IncomePage() {
         batch_id: null
       }));
       await appendIncome(dataToSubmit);
-      const newData = await getDashboard();
+      const newData = await getDashboard(year);
       setDashboardData(newData);
       
       showToast('수입 내역 전송 성공!');
@@ -281,18 +285,21 @@ export default function IncomePage() {
       <header className="sticky top-0 z-40 bg-[#f8f9fa]/90 backdrop-blur-md px-4 pt-8 pb-4 mb-4 border-b border-gray-100/80 shadow-sm flex flex-col gap-1 max-w-[480px] mx-auto w-full">
         <div className="flex justify-between items-end">
           <div>
-            <h1 className="text-2xl font-bold text-text">수입 입력</h1>
-            <p className="text-text-light text-sm mt-1">다양한 유형의 수입을 편리하게 기록하세요</p>
+            <h1 className="text-xl font-bold text-text">수입 입력</h1>
+            <p className="text-text-light text-sm mt-1">수입을 한 번에 기록하세요</p>
           </div>
-          <select
-            value={budgetMonth}
-            onChange={(e) => setBudgetMonth(e.target.value)}
-            className="bg-white border border-gray-200 text-gray-800 font-bold text-sm rounded-xl px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
-          >
-            {Array.from({length: 12}, (_, i) => (i + 1).toString()).map(m => (
-              <option key={m} value={m}>{m}월</option>
-            ))}
-          </select>
+          <div className="flex gap-1">
+            <YearSelect dirty={incomeRows.some(r => Boolean(r.amount || r.memo))} disabled={loading} />
+            <select
+              value={budgetMonth}
+              onChange={(e) => setBudgetMonth(e.target.value)}
+              className="bg-white border border-gray-200 text-gray-800 font-bold text-sm rounded-xl px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
+            >
+              {Array.from({length: 12}, (_, i) => (i + 1).toString()).map(m => (
+                <option key={m} value={m}>{m}월</option>
+              ))}
+            </select>
+          </div>
         </div>
       </header>
 
@@ -307,14 +314,14 @@ export default function IncomePage() {
                 <span>🎯</span> 정기 예산 원클릭 입금
               </h2>
               <input
-                type="date"
+                type="date" {...yearBounds(year)}
                 value={oneClickDate}
                 onChange={(e) => setOneClickDate(e.target.value)}
                 className="bg-gray-50 border border-gray-200 text-gray-700 font-medium text-[13px] rounded-lg px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-primary/50"
               />
             </div>
             <p className="text-[12px] text-gray-500 mb-4 leading-relaxed">
-              선택한 월의 정기 예산 항목들을 수입으로 일괄 자동 등록합니다.
+              {budgets.length ? '선택한 월의 정기 예산을 수입으로 등록합니다.' : `${year}년 예산이 이 기기에 없습니다. 예산 탭에서 편성하거나 파일을 불러오세요.`}
             </p>
             <div className="grid grid-cols-3 gap-2">
               {BUDGET_CATEGORIES.map(cat => {
@@ -382,7 +389,7 @@ export default function IncomePage() {
                   <div className="space-y-2.5">
                     <div className="flex gap-2">
                       <input
-                        type="date"
+                        type="date" {...yearBounds(year)}
                         value={row.date}
                         onChange={(e) => updateIncomeRow(row.id, 'date', e.target.value)}
                         className="bg-gray-50 border border-gray-200 text-gray-700 text-[13px] font-medium rounded-xl px-2 py-2.5 focus:outline-none focus:ring-2 focus:ring-primary/50 w-1/3"

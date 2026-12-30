@@ -1,3 +1,6 @@
+import YearSelect from '../components/YearSelect';
+import { useYear } from '../store/useStore';
+import { monthInYear } from '../utils/budgetYear';
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getDashboard } from '../services/api';
@@ -5,13 +8,14 @@ import { DashboardData, DashboardCategory } from '../types';
 import LoadingSpinner from '../components/LoadingSpinner';
 import DataLoadError from '../components/DataLoadError';
 
-type ViewMode = 'month' | 'cumulative' | 'matrix';
+type ViewMode = 'month' | 'cumulative' | 'matrix' | 'annual';
 
 export default function HistoryPage() {
+  const year = useYear(state => state.year);
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const currentMonth = (new Date().getMonth() + 1).toString();
+  const [currentMonth, setMonth] = useState(() => monthInYear(year));
   const [viewMode, setViewMode] = useState<ViewMode>('month');
   const [expandedMonths, setExpandedMonths] = useState<string[]>([]);
   const [expandedSubCats, setExpandedSubCats] = useState<string[]>([]);
@@ -29,14 +33,14 @@ export default function HistoryPage() {
     setLoading(true);
     setLoadError(false);
     try {
-      setData(await getDashboard());
+      setData(await getDashboard(year));
     } catch {
       setData(null);
       setLoadError(true);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [year]);
 
   useEffect(() => { void loadData(); }, [loadData]);
 
@@ -84,8 +88,11 @@ export default function HistoryPage() {
   };
 
   // 렌더링에 사용할 데이터 (이번 달 vs 누적)
-  const displayData = viewMode === 'cumulative' ? getCumulativeData() : (data?.[currentMonth] || {});
-  const categoriesList = ['교통비', '생활비', '예비비'];
+  const displayData = viewMode === 'annual' ? (data?.all || {}) : viewMode === 'cumulative' ? getCumulativeData() : (data?.[currentMonth] || {});
+  const categoriesList = Array.from(new Set(['교통비', '생활비', '예비비', ...Object.keys(data?.all || {})]));
+  const totals = Object.values(displayData).reduce((sum, cat) => ({
+    income: sum.income + cat.totalIncome, expense: sum.expense + cat.totalExpense
+  }), { income: 0, expense: 0 });
   const hasDisplayData = categoriesList.some(category => displayData[category]);
 
   // 카드 렌더러 (이번달 / 누적 뷰용)
@@ -94,7 +101,7 @@ export default function HistoryPage() {
       {!hasDisplayData && (
         <div role="status" className="bg-white rounded-2xl border border-gray-100 p-5 text-center shadow-sm">
           <p className="font-bold text-gray-800">
-            {viewMode === 'month' ? `${currentMonth}월에` : `1월~${currentMonth}월에`} 등록된 수입·지출이 아직 없어요
+            {viewMode === 'annual' ? `${year}년 1~12월에` : viewMode === 'month' ? `${currentMonth}월에` : `1월~${currentMonth}월에`} 등록된 수입·지출이 아직 없어요
           </p>
           <p className="mt-2 text-sm text-gray-500 break-keep">
             내역을 입력하면 아래에 표시돼요. ‘—’는 등록된 내역이 없다는 뜻이며, 설정된 예산 금액은 예산 탭에서 확인할 수 있어요.
@@ -317,14 +324,23 @@ export default function HistoryPage() {
           <div>
             <h1 className="text-2xl font-bold text-text">내역 조회</h1>
             <p className="text-text-light text-sm mt-1">
-              {viewMode === 'month' ? `${currentMonth}월 전체 요약` : viewMode === 'cumulative' ? `1월~${currentMonth}월 누적 결산` : '연간 월별 지출 흐름'}
+              {viewMode === 'month' ? `${currentMonth}월 전체 요약` : viewMode === 'cumulative' ? `1월~${currentMonth}월 누적 결산` : viewMode === 'annual' ? '1월부터 12월까지의 전체 거래' : '연간 월별 지출 흐름'}
             </p>
+          </div>
+          <div className="flex gap-1">
+            <YearSelect />
+            {(viewMode === 'month' || viewMode === 'cumulative') && (
+              <select aria-label="조회 월" className="rounded-xl border bg-white p-2 text-sm font-bold"
+                value={currentMonth} onChange={e => setMonth(e.target.value)}>
+                {Array.from({ length: 12 }, (_, i) => <option key={i} value={i+1}>{i+1}월</option>)}
+              </select>
+            )}
           </div>
         </div>
 
         {/* 뷰 모드 전환 탭 */}
         <div className="flex p-1 bg-gray-100 rounded-xl w-full">
-          {(['month', 'cumulative', 'matrix'] as ViewMode[]).map((mode) => (
+          {(['month', 'cumulative', 'matrix', 'annual'] as ViewMode[]).map((mode) => (
             <button
               key={mode}
               onClick={() => setViewMode(mode)}
@@ -334,14 +350,24 @@ export default function HistoryPage() {
                   : 'text-gray-500 hover:text-gray-700'
               }`}
             >
-              {mode === 'month' ? '이번 달' : mode === 'cumulative' ? '누적' : '월별 지출'}
+              {mode === 'month' ? '월별' : mode === 'cumulative' ? '누적' : mode === 'annual' ? '연간 결산' : '월별 지출'}
             </button>
           ))}
         </div>
       </header>
 
       <div className="px-4">
-        {/* 뷰 렌더링 분기 */}
+        {viewMode === 'annual' && (
+          <section className="mb-5 rounded-2xl bg-[#40583c] p-5 text-white shadow-sm">
+            <h2 className="text-sm font-bold">{year}년 결산 · 수입 − 지출</h2>
+            <p className="mt-1 text-2xl font-bold tabular-nums">{(totals.income - totals.expense).toLocaleString()}원</p>
+            <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-white/30 pt-3 text-sm">
+              <div><dt>총수입</dt><dd className="font-bold">{totals.income.toLocaleString()}원</dd></div>
+              <div><dt>총지출</dt><dd className="font-bold">{totals.expense.toLocaleString()}원</dd></div>
+            </dl>
+            <p className="mt-3 text-xs text-white/80">정기 예산 입금은 수입에 포함됩니다. 전년도 잔액은 제외합니다.</p>
+          </section>
+        )}
         {viewMode === 'matrix' ? renderMonthlySummaryView() : renderCardsView()}
       </div>
     </div>

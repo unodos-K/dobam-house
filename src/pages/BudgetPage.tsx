@@ -1,7 +1,12 @@
+import { planCategories, serializePlan } from '../utils/annualPlan';
+import PlanEditor from '../components/PlanEditor';
+import YearSelect from '../components/YearSelect';
+import { useYear } from '../store/useStore';
+import { FIRST_YEAR } from '../utils/budgetYear';
 import { useCallback, useEffect, useState } from 'react';
-import { PieChart, Pie, Cell, ResponsiveContainer, Sector } from 'recharts';
+import { type PieLabelRenderProps, type PieSectorDataItem, PieChart, Pie, Cell, ResponsiveContainer, Sector } from 'recharts';
 import { Copy, ChevronDown, ChevronUp, Check } from 'lucide-react';
-import { getBudgets } from '../services/api';
+import { getPlan } from '../services/api';
 import { Budget } from '../types';
 import LoadingSpinner from '../components/LoadingSpinner';
 import DataLoadError from '../components/DataLoadError';
@@ -19,6 +24,9 @@ interface GroupedBudget {
 }
 
 export default function BudgetPage() {
+  const year = useYear(state => state.year);
+  const [editing, setEditing] = useState(false);
+  const [revision, setRevision] = useState(0);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -31,13 +39,15 @@ export default function BudgetPage() {
     setLoading(true);
     setLoadError(false);
     try {
-      setBudgets(await getBudgets());
+      const plan = await getPlan(year);
+      setBudgets(plan.items);
+      setRevision(plan.revision);
     } catch {
       setLoadError(true);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [year]);
 
   useEffect(() => { void loadData(); }, [loadData]);
 
@@ -67,7 +77,7 @@ export default function BudgetPage() {
     );
   };
 
-  const onPieEnter = (_: any, index: number) => {
+  const onPieEnter = (_: PieSectorDataItem, index: number) => {
     if (lockedIndex === -1) {
       setActiveIndex(index);
     }
@@ -79,7 +89,7 @@ export default function BudgetPage() {
     }
   };
 
-  const onPieClick = (_: any, index: number, e: any) => {
+  const onPieClick = (_: PieSectorDataItem, index: number, e: React.MouseEvent<SVGGraphicsElement>) => {
     if (e && e.stopPropagation) e.stopPropagation();
     setLockedIndex(index);
     setActiveIndex(index);
@@ -101,9 +111,9 @@ export default function BudgetPage() {
 
   // 차트용 데이터 및 아코디언용 그룹화 가공
   // 1. 고정된 8개 카테고리 초기화
-  const FIXED_CATEGORIES = ['교통비', '공과금', '생활비', '곳간', '남편 용돈', '아내 용돈', '예비비', '주거비'];
+
   
-  const groupedData: GroupedBudget[] = FIXED_CATEGORIES.map(cat => ({
+  const groupedData: GroupedBudget[] = planCategories.map(cat => ({
     category: cat,
     bank: '',
     account: '',
@@ -175,7 +185,7 @@ export default function BudgetPage() {
   });
 
   // Recharts 사용자 정의 외곽 라벨 (지시선 포함)
-  const renderCustomizedLabel = ({ cx, cy, midAngle, outerRadius, name, percent, value }: any) => {
+  const renderCustomizedLabel = ({ cx, cy, midAngle = 0, outerRadius, name, percent = 0, value }: PieLabelRenderProps) => {
     // 값이 0인 항목은 지시선과 라벨을 렌더링하지 않음
     if (value === 0) return null;
     
@@ -200,7 +210,7 @@ export default function BudgetPage() {
   };
 
   // Hover 시 살짝 튀어나오는 커스텀 Active Shape
-  const renderActiveShape = (props: any) => {
+  const renderActiveShape = (props: PieSectorDataItem) => {
     const { cx, cy, innerRadius, outerRadius, startAngle, endAngle, fill, payload, value } = props;
     if (value === 0) return null;
     
@@ -228,6 +238,16 @@ export default function BudgetPage() {
     return <DataLoadError onRetry={loadData} isRetrying={loading} />;
   }
 
+  if (editing) {
+    return <PlanEditor year={year} plan={{ items: budgets, revision }}
+      onCancel={() => setEditing(false)}
+      onSaved={() => {
+        setEditing(false);
+        void loadData();
+        showToast(`${year}년 예산을 저장했습니다.`);
+      }} />;
+  }
+
   const totalBudgetSum = groupedData.reduce((acc, curr) => acc + curr.totalAmount, 0);
 
   return (
@@ -236,19 +256,35 @@ export default function BudgetPage() {
         <div className="flex justify-between items-end">
           <div>
             <h1 className="text-2xl font-bold text-gray-800">예산 관리</h1>
-            <p className="text-gray-500 text-sm">항목별 예산 및 계좌 정보</p>
+            <YearSelect />
           </div>
           <div className="text-right pb-0.5">
-            <p className="text-[11px] font-bold text-gray-400 mb-0.5">총 예산 합계</p>
+            <p className="text-[11px] font-bold text-gray-400 mb-0.5">월 예산 합계</p>
             <p className="text-[17px] font-extrabold text-[#748E63] leading-none tracking-tight">
               {totalBudgetSum.toLocaleString()}원
             </p>
+            <p className="mt-1 text-xs text-gray-500">연간 {(totalBudgetSum * 12).toLocaleString()}원</p>
           </div>
         </div>
       </header>
 
       <div className="px-4">
 
+      {year > FIRST_YEAR && (
+        <div className="mb-4 space-y-2">
+        <p className="text-xs text-gray-600">이 브라우저에만 저장됩니다. 다른 기기에서는 예산 파일을 불러오세요.</p>
+        <button className="w-full rounded-xl bg-primary px-3 py-3 font-bold text-white"
+          onClick={() => setEditing(true)}>{year}년 예산 {revision ? '수정' : '편성'}</button>
+        {revision > 0 && (
+          <a className="block rounded-xl border bg-white p-2 text-center text-sm font-bold text-primary"
+            href={`data:application/json;charset=utf-8,${encodeURIComponent(serializePlan(year, { items: budgets, revision }))}`}
+            download={`dobam-budget-${year}.json`}>예산 파일 내보내기</a>
+        )}
+        </div>
+      )}
+      {!budgets.length ? (
+        <p className="rounded-xl bg-white p-5 text-sm text-gray-600">아직 저장한 예산이 없습니다. 예산 편성에서 전년도 항목을 불러오거나 직접 추가하세요.</p>
+      ) : <>
       {/* 차트 영역 (플랫 스타일 Pie Chart) */}
       <div className="bg-white pt-4 pb-2 rounded-2xl shadow-sm border border-gray-50 mb-4 h-64 relative overflow-hidden">
         <ResponsiveContainer width="100%" height="100%">
@@ -270,7 +306,7 @@ export default function BudgetPage() {
                 activeShape: renderActiveShape,
                 onMouseEnter: onPieEnter,
                 onMouseLeave: onPieLeave
-              } as any)}
+              })}
             >
               {chartData.map((entry, index) => (
                 <Cell 
@@ -285,7 +321,7 @@ export default function BudgetPage() {
 
       {/* 8개 항 탭 (그리드 레이아웃 - 한 화면에 꽉 차게) */}
       <div className="grid grid-cols-4 gap-1.5 pb-2 mb-4">
-        {FIXED_CATEGORIES.map(cat => {
+        {planCategories.map(cat => {
           const isSelected = lockedCategoryName === cat;
           const groupItem = groupedData.find(g => g.category === cat);
           const color = groupItem?.color || '#cbd5e1'; 
@@ -341,7 +377,7 @@ export default function BudgetPage() {
                     </div>
                   </div>
                   
-                  {/* 총 예산 합계 및 토글 화살표 */}
+                  {/* 월 예산 합계 및 토글 화살표 */}
                   <div className="flex items-center gap-1.5 text-right shrink-0">
                     <span className="font-bold text-sm text-text">
                       {group.totalAmount.toLocaleString()}원
@@ -378,6 +414,7 @@ export default function BudgetPage() {
           );
         })}
       </div>
+      </>}
 
       {/* 토스트 알림 */}
       {toastMessage && (

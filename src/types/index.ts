@@ -27,6 +27,7 @@ export interface BudgetOneClickStatus {
 }
 
 export interface Transaction {
+  month?: string;
   id: string; // 고유 ID (생성 시 발급)
   date: string; // YYYY-MM-DD
   type: TransactionType; // 지출 or 수입

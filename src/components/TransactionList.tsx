@@ -1,3 +1,5 @@
+import { useYear } from '../store/useStore';
+import { currentYear, monthInYear, yearBounds, inYear } from '../utils/budgetYear';
 import { useState, useEffect } from 'react';
 import { deleteTransaction, updateTransaction } from '../services/api';
 import { Budget, Transaction } from '../types';
@@ -16,7 +18,8 @@ interface TransactionListProps {
 }
 
 export default function TransactionList({ isIncome, budgets, transactions, onTransactionDeleted, onTransactionUpdated, onToast, filterDate }: TransactionListProps) {
-  const currentM = (new Date().getMonth() + 1).toString();
+  const year = useYear(state => state.year);
+  const currentM = year === currentYear() ? monthInYear(year) : '전체';
   const [filterMonth, setFilterMonth] = useState<string>(currentM);
   const [filterCat, setFilterCat] = useState<string>('전체');
   const [filterSubCat, setFilterSubCat] = useState<string>('전체');
@@ -67,13 +70,9 @@ export default function TransactionList({ isIncome, budgets, transactions, onTra
     // filterDate props가 있을 때 선택된 날짜 이후 데이터 제외
     if (filterDate && t.date > filterDate) return false;
 
-    if (filterMonth !== '전체') {
-      const dateObj = new Date(t.date);
-      if (!isNaN(dateObj.getTime())) {
-        if ((dateObj.getMonth() + 1).toString() !== filterMonth) return false;
-      }
-    }
-    
+    const month = t.month || String(Number(t.date.slice(5, 7)));
+    if (filterMonth !== '전체' && month !== filterMonth) return false;
+
     if (filterCat !== '전체' && t.category !== filterCat) return false;
     if (filterSubCat !== '전체' && t.subCategory !== filterSubCat) return false;
     
@@ -120,6 +119,10 @@ export default function TransactionList({ isIncome, budgets, transactions, onTra
 
   const handleEditSave = async () => {
     if (!editForm) return;
+    if (!inYear(editForm.date, year)) {
+      onToast(`${year}년 날짜를 선택해 주세요.`);
+      return;
+    }
     setLoading(true);
     try {
       const updated = {
@@ -223,7 +226,7 @@ export default function TransactionList({ isIncome, budgets, transactions, onTra
                 <div className="space-y-3">
                   <div className="flex gap-2">
                     <input
-                      type="date"
+                      type="date" {...yearBounds(year)}
                       value={editForm.date}
                       onChange={e => setEditForm({ ...editForm, date: e.target.value })}
                       className="bg-gray-50 border border-gray-200 text-gray-700 text-[12px] rounded-lg px-2 py-1.5 focus:outline-none w-1/3"

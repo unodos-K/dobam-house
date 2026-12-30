@@ -1,3 +1,6 @@
+import YearSelect from '../components/YearSelect';
+import { useYear } from '../store/useStore';
+import { dateInYear, monthInYear, inYear, yearBounds } from '../utils/budgetYear';
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { getBudgets, appendExpense, getDashboard } from '../services/api';
 import { Budget, DashboardData } from '../types';
@@ -8,6 +11,7 @@ import BalanceWidget from '../components/BalanceWidget';
 import { getDefaultSubCategory, getSubOptionsByCategory } from '../utils/budgetCategories';
 
 export default function ExpensePage() {
+  const year = useYear(state => state.year);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -15,9 +19,9 @@ export default function ExpensePage() {
   const [loadError, setLoadError] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const [expenseMonth, setExpenseMonth] = useState((new Date().getMonth() + 1).toString());
+  const [expenseMonth, setExpenseMonth] = useState(monthInYear(year));
   
-  const today = new Date().toISOString().split('T')[0];
+  const today = dateInYear(year);
   
   interface ExpenseRow {
     id: string;
@@ -42,7 +46,7 @@ export default function ExpensePage() {
     setInitialLoading(true);
     setLoadError(false);
     try {
-      const [budgetData, dashboard] = await Promise.all([getBudgets(), getDashboard()]);
+      const [budgetData, dashboard] = await Promise.all([getBudgets(year), getDashboard(year)]);
       setBudgets(budgetData);
       setExpenseRows(prev => prev.map(row => {
         const options = getSubOptionsByCategory(budgetData, row.category);
@@ -58,7 +62,7 @@ export default function ExpensePage() {
     } finally {
       setInitialLoading(false);
     }
-  }, []);
+  }, [year]);
 
   useEffect(() => { void loadData(); }, [loadData]);
 
@@ -128,12 +132,13 @@ export default function ExpensePage() {
   );
 
   const handleExpenseSubmit = async () => {
+    if (loading) return;
     const invalidRow = rowsToSubmit.find(r => {
       const options = getSubOptionsByCategory(budgets, r.category);
-      return !r.category || !r.subCategory || !options.includes(r.subCategory) || !parseAmount(r.amount);
+      return !inYear(r.date, year) || !r.category || !r.subCategory || !options.includes(r.subCategory) || !parseAmount(r.amount);
     });
     if (!rowsToSubmit.length || invalidRow) {
-      showToast('모든 항목의 세부 분류와 금액을 올바르게 입력해주세요.');
+      showToast(`${year}년 날짜와 세부 분류, 금액을 확인해 주세요.`);
       return;
     }
 
@@ -148,10 +153,6 @@ export default function ExpensePage() {
         memo: r.memo
       }));
       await appendExpense(dataToSubmit);
-      const newData = await getDashboard();
-      setDashboardData(newData);
-      
-      showToast('지출 내역 전송 성공!');
       setExpenseRows([{
         id: Date.now().toString(),
         date: today,
@@ -160,6 +161,13 @@ export default function ExpensePage() {
         amount: '',
         memo: ''
       }]);
+      try {
+        setDashboardData(await getDashboard(year));
+        showToast('지출 내역을 저장했습니다.');
+      } catch {
+        setDashboardData(null);
+        showToast('저장 완료 · 잔액을 새로고침해 주세요.');
+      }
     } catch {
       showToast('전송 중 오류가 발생했습니다.');
     } finally {
@@ -174,18 +182,21 @@ export default function ExpensePage() {
       <header className="sticky top-0 z-40 bg-[#f8f9fa]/90 backdrop-blur-md px-4 pt-8 pb-4 mb-4 border-b border-gray-100/80 shadow-sm flex flex-col gap-1 max-w-[480px] mx-auto w-full">
         <div className="flex justify-between items-end">
           <div>
-            <h1 className="text-2xl font-bold text-text">지출 입력</h1>
-            <p className="text-text-light text-sm mt-1">다수의 지출 내역을 한 번에 입력하세요</p>
+            <h1 className="text-xl font-bold text-text">지출 입력</h1>
+            <p className="text-text-light text-sm mt-1">여러 건을 한 번에 입력하세요</p>
           </div>
-          <select
-            value={expenseMonth}
-            onChange={(e) => setExpenseMonth(e.target.value)}
-            className="bg-white border border-gray-200 text-gray-800 font-bold text-sm rounded-xl px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
-          >
-            {months.map(m => (
-              <option key={m} value={m}>{m}월 지출</option>
-            ))}
-          </select>
+          <div className="flex gap-1">
+            <YearSelect dirty={expenseRows.some(r => Boolean(r.amount || r.memo))} disabled={loading} />
+            <select
+              value={expenseMonth}
+              onChange={(e) => setExpenseMonth(e.target.value)}
+              className="bg-white border border-gray-200 text-gray-800 font-bold text-sm rounded-xl px-3 py-2 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
+            >
+              {months.map(m => (
+                <option key={m} value={m}>{m}월 지출</option>
+              ))}
+            </select>
+          </div>
         </div>
       </header>
 
@@ -212,7 +223,7 @@ export default function ExpensePage() {
                 <div className="space-y-2.5">
                   <div className="flex gap-2">
                     <input
-                      type="date"
+                      type="date" {...yearBounds(year)}
                       value={row.date}
                       onChange={(e) => updateExpenseRow(row.id, 'date', e.target.value)}
                       className="bg-gray-50 border border-gray-200 text-gray-700 text-[13px] font-medium rounded-xl px-2 py-2.5 focus:outline-none focus:ring-2 focus:ring-primary/50 w-1/3"
@@ -278,6 +289,7 @@ export default function ExpensePage() {
       <div className="fixed bottom-16 left-0 w-full max-w-[480px] left-1/2 -translate-x-1/2 p-4 bg-white/80 backdrop-blur-md border-t border-gray-100 z-40 pb-safe">
         <button
           onClick={handleExpenseSubmit}
+          disabled={loading || !rowsToSubmit.length}
           className="w-full bg-primary text-white font-bold rounded-xl py-4 text-[15px] hover:bg-primary/90 transition-colors shadow-sm"
         >
           모두 전송하기 ({rowsToSubmit.length}건)

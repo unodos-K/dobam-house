@@ -1,3 +1,6 @@
+import YearSelect from '../components/YearSelect';
+import { useYear } from '../store/useStore';
+import { dateInYear, yearBounds } from '../utils/budgetYear';
 import { useCallback, useState, useEffect } from 'react';
 import { getBudgets, getTransactions } from '../services/api';
 import { Budget, Transaction, DashboardData } from '../types';
@@ -8,11 +11,12 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import DataLoadError from '../components/DataLoadError';
 
 export default function TransactionsPage() {
+  const year = useYear(state => state.year);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   
-  const [filterDate, setFilterDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [filterDate, setFilterDate] = useState<string>(dateInYear(year));
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -21,7 +25,7 @@ export default function TransactionsPage() {
     setInitialLoading(true);
     setLoadError(false);
     try {
-      const [budgetData, transactionData] = await Promise.all([getBudgets(), getTransactions()]);
+      const [budgetData, transactionData] = await Promise.all([getBudgets(year), getTransactions(year)]);
       setBudgets(budgetData);
       setTransactions(transactionData);
     } catch {
@@ -32,7 +36,7 @@ export default function TransactionsPage() {
     } finally {
       setInitialLoading(false);
     }
-  }, []);
+  }, [year]);
 
   useEffect(() => { void loadData(); }, [loadData]);
 
@@ -86,7 +90,10 @@ export default function TransactionsPage() {
   return (
     <div className="pb-24 bg-gray-50/30 min-h-screen">
       <header className="sticky top-0 z-40 bg-[#f8f9fa]/90 backdrop-blur-md px-4 pt-8 pb-4 mb-4 border-b border-gray-100/80 shadow-sm flex flex-col gap-1 max-w-[480px] mx-auto w-full">
+        <div className="flex justify-between items-center">
         <h1 className="text-2xl font-bold text-text">수입/지출 내역</h1>
+        <YearSelect />
+        </div>
         <p className="text-text-light text-sm mt-1">상세 내역을 조회하고 수정/삭제하세요</p>
       </header>
 
@@ -101,9 +108,9 @@ export default function TransactionsPage() {
             <div className="flex items-center gap-2 bg-gray-50 px-2 py-1.5 rounded-lg border border-gray-200">
               <span className="text-[12px] font-bold text-gray-500">기준일</span>
               <input 
-                type="date" 
+                type="date" {...yearBounds(year)}
                 value={filterDate}
-                onChange={(e) => setFilterDate(e.target.value)}
+                onChange={(e) => setFilterDate(e.target.validity.valid && e.target.value || dateInYear(year))}
                 className="bg-transparent text-[13px] font-bold text-gray-800 focus:outline-none"
               />
             </div>
