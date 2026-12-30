@@ -91,19 +91,16 @@ export default function ExpensePage() {
       amount: '',
       memo: ''
     }]);
-    
-    // Auto focus new row's amount input
-    setTimeout(() => {
-      const el = amountInputRefs.current[expenseRows.length];
-      if (el) el.focus();
-    }, 50);
   };
 
-  const handleMemoKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      addExpenseRow();
-    }
+  const handleRowKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, index: number) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    e.preventDefault();
+    if (e.repeat || loading || !parseAmount(expenseRows[index].amount)) return;
+
+    const next = amountInputRefs.current[index + 1];
+    if (next) next.focus();
+    else addExpenseRow();
   };
 
   const removeExpenseRow = (id: string) => {
@@ -125,19 +122,24 @@ export default function ExpensePage() {
     }));
   };
 
+  // Enter로 만든 마지막 빈 행은 전송 건수와 검증에서 제외합니다.
+  const rowsToSubmit = expenseRows.filter((row, index) =>
+    index < expenseRows.length - 1 || row.amount || row.memo.trim()
+  );
+
   const handleExpenseSubmit = async () => {
-    const invalidRow = expenseRows.find(r => {
+    const invalidRow = rowsToSubmit.find(r => {
       const options = getSubOptionsByCategory(budgets, r.category);
       return !r.category || !r.subCategory || !options.includes(r.subCategory) || !parseAmount(r.amount);
     });
-    if (invalidRow) {
+    if (!rowsToSubmit.length || invalidRow) {
       showToast('모든 항목의 세부 분류와 금액을 올바르게 입력해주세요.');
       return;
     }
 
     setLoading(true);
     try {
-      const dataToSubmit = expenseRows.map(r => ({
+      const dataToSubmit = rowsToSubmit.map(r => ({
         month: expenseMonth,
         date: r.date,
         category: r.category,
@@ -239,7 +241,9 @@ export default function ExpensePage() {
                     <div className="relative flex-[1.5]">
                       <input
                         type="text"
-                        ref={el => amountInputRefs.current[index] = el}
+                        ref={el => { amountInputRefs.current[index] = el; }}
+                        autoFocus={index > 0 && index === expenseRows.length - 1}
+                        onKeyDown={e => handleRowKeyDown(e, index)}
                         value={row.amount}
                         onChange={(e) => updateExpenseRow(row.id, 'amount', formatAmount(e.target.value))}
                         placeholder="지출 금액"
@@ -251,7 +255,7 @@ export default function ExpensePage() {
                       type="text"
                       value={row.memo}
                       onChange={(e) => updateExpenseRow(row.id, 'memo', e.target.value)}
-                      onKeyDown={handleMemoKeyDown}
+                      onKeyDown={e => handleRowKeyDown(e, index)}
                       placeholder="메모 (선택)"
                       className="flex-[2] bg-gray-50 border border-gray-200 text-gray-700 text-[13px] font-medium rounded-xl px-3 py-2.5 focus:outline-none focus:ring-2 focus:ring-primary/50"
                     />
@@ -276,7 +280,7 @@ export default function ExpensePage() {
           onClick={handleExpenseSubmit}
           className="w-full bg-primary text-white font-bold rounded-xl py-4 text-[15px] hover:bg-primary/90 transition-colors shadow-sm"
         >
-          모두 전송하기 ({expenseRows.length}건)
+          모두 전송하기 ({rowsToSubmit.length}건)
         </button>
       </div>
 
