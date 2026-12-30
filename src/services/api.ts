@@ -1,4 +1,5 @@
-import { readPlan, type BudgetPlan } from '../utils/annualPlan';
+import { getSharedPlan } from './sharedPlans';
+import { type BudgetPlan } from '../utils/annualPlan';
 import { FIRST_YEAR } from '../utils/budgetYear';
 import { supabase } from '../lib/supabase';
 import { normalizeCategoryFields, normalizeCategoryLabel } from '../utils/categoryLabels';
@@ -54,7 +55,7 @@ const legacyBudgets = async (): Promise<Budget[]> => {
 
 export async function getPlan(year: number): Promise<BudgetPlan> {
   if (year === FIRST_YEAR) return { items: await legacyBudgets(), revision: 0 };
-  const data = readPlan(year);
+  const data = await getSharedPlan(year);
   if (!data.items.length) return data;
 
   // Keep bank details in the original table, never in the editable plan.
@@ -167,7 +168,7 @@ export const getBudgetOneClickStatus = async (year: number, month: string, categ
   }
 };
 
-export const createBudgetOneClick = async (input: Omit<IncomeInsert, 'source' | 'batch_id' | 'subCategory' | 'amount'>) => {
+export const createBudgetOneClick = async (input: Omit<IncomeInsert, 'source' | 'batch_id' | 'subCategory' | 'amount'>, confirmed?: Budget[]) => {
   const year = Number(input.date.slice(0, 4));
   const category = normalizeCategoryLabel(input.category);
   const slot = ['교통비', '생활비', '예비비'].indexOf(category);
@@ -178,6 +179,10 @@ export const createBudgetOneClick = async (input: Omit<IncomeInsert, 'source' | 
   if (status.activeBatchId || status.legacyUnmanaged) throw new Error('활성 원클릭 입금이 이미 존재합니다.');
   const batchId = createBatchId();
   const budgets = (await getBudgets(year)).filter(b => b.category === category && b.amount > 0);
+  if (confirmed) {
+    const amounts = (items: Budget[]) => JSON.stringify(items.filter(b => b.amount > 0).map(b => [b.subCategory, b.amount]));
+    if (amounts(confirmed) !== amounts(budgets)) throw new Error('PLAN_CHANGED');
+  }
   if (!budgets.length) throw new Error('저장된 입금 예산이 없습니다.');
 
   // The legacy RPC checks month only. Reserve one unique primary key per ledger slot

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dateInYear } from '../src/utils/budgetYear.ts';
-import { parsePlan, readPlan, savePlan, serializePlan } from '../src/utils/annualPlan.ts';
+import { parsePlan, planKey, readLegacyPlan, serializePlan } from '../src/utils/annualPlan.ts';
 
 const item = { category: '생활비', subCategory: '식비', amount: 1000, bank: 'bank', account: 'account' };
 const plan = { items: [item], revision: 1 };
@@ -31,7 +31,7 @@ test('잘못된 금액과 보이지 않는 문자에 의한 중복 항목을 거
   }
 });
 
-test('이전 버전을 저장하거나 2026년 예산을 덮어쓸 수 없다', t => {
+test('이전 브라우저 예산은 연도별로 읽기만 하며 원본을 유지한다', t => {
   const storage = new Map();
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
@@ -41,10 +41,9 @@ test('이전 버전을 저장하거나 2026년 예산을 덮어쓸 수 없다', 
     if (original) Object.defineProperty(globalThis, 'localStorage', original);
     else delete globalThis.localStorage;
   });
-  const first = { ...plan, revision: 0 };
-  assert.throws(() => savePlan(2026, first));
-  assert.equal(savePlan(2027, first), 1);
-  assert.throws(() => savePlan(2027, first), /PLAN_CONFLICT/);
-  assert.equal(readPlan(2027).items[0].amount, item.amount);
-  assert.equal(readPlan(2028).items.length, 0);
+  const backup = serializePlan(2027, plan);
+  storage.set(planKey(2027), backup);
+  assert.equal(readLegacyPlan(2027).items[0].amount, item.amount);
+  assert.equal(readLegacyPlan(2028).items.length, 0);
+  assert.deepEqual([...storage], [[planKey(2027), backup]]);
 });

@@ -1,4 +1,4 @@
-import { planCategories, serializePlan } from '../utils/annualPlan';
+import { planCategories, readLegacyPlan, serializePlan } from '../utils/annualPlan';
 import PlanEditor from '../components/PlanEditor';
 import YearSelect from '../components/YearSelect';
 import { useYear } from '../store/useStore';
@@ -26,6 +26,10 @@ interface GroupedBudget {
 export default function BudgetPage() {
   const year = useYear(state => state.year);
   const [editing, setEditing] = useState(false);
+  const [legacy] = useState(() => {
+    if (year === FIRST_YEAR) return [];
+    try { return readLegacyPlan(year).items; } catch { return null; }
+  });
   const [revision, setRevision] = useState(0);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [loading, setLoading] = useState(true);
@@ -49,7 +53,14 @@ export default function BudgetPage() {
     }
   }, [year]);
 
-  useEffect(() => { void loadData(); }, [loadData]);
+  useEffect(() => {
+    if (editing) return;
+    void loadData();
+    if (year === FIRST_YEAR) return;
+    const refresh = () => { if (!document.hidden) void loadData(); };
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, [loadData, editing, year]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -239,11 +250,10 @@ export default function BudgetPage() {
   }
 
   if (editing) {
-    return <PlanEditor year={year} plan={{ items: budgets, revision }}
+    return <PlanEditor year={year} plan={{ items: budgets, revision }} legacy={legacy ?? []}
       onCancel={() => setEditing(false)}
       onSaved={() => {
         setEditing(false);
-        void loadData();
         showToast(`${year}년 예산을 저장했습니다.`);
       }} />;
   }
@@ -272,9 +282,13 @@ export default function BudgetPage() {
 
       {year > FIRST_YEAR && (
         <div className="mb-4 space-y-2">
-        <p className="text-xs text-gray-600">이 브라우저에만 저장됩니다. 다른 기기에서는 예산 파일을 불러오세요.</p>
+        <div className="flex items-center justify-between text-xs text-gray-600">
+          <span>두 기기에서 함께 쓰는 공유 예산</span>
+          <button onClick={() => void loadData()} className="p-2 font-bold text-primary">새로고침</button>
+        </div>
+        {legacy === null && <p role="alert" className="text-sm text-red-600">이 기기의 이전 예산을 읽지 못했습니다. 공유 예산은 정상적으로 조회했습니다.</p>}
         <button className="w-full rounded-xl bg-primary px-3 py-3 font-bold text-white"
-          onClick={() => setEditing(true)}>{year}년 예산 {revision ? '수정' : '편성'}</button>
+          onClick={() => setEditing(true)}>{year}년 예산 {revision ? '수정' : legacy?.length ? '확인 후 공유' : '편성'}</button>
         {revision > 0 && (
           <a className="block rounded-xl border bg-white p-2 text-center text-sm font-bold text-primary"
             href={`data:application/json;charset=utf-8,${encodeURIComponent(serializePlan(year, { items: budgets, revision }))}`}
@@ -283,7 +297,7 @@ export default function BudgetPage() {
         </div>
       )}
       {!budgets.length ? (
-        <p className="rounded-xl bg-white p-5 text-sm text-gray-600">아직 저장한 예산이 없습니다. 예산 편성에서 전년도 항목을 불러오거나 직접 추가하세요.</p>
+        <p className="rounded-xl bg-white p-5 text-sm text-gray-600">{legacy?.length ? '이 기기에 이전 예산이 있습니다. 내용을 확인한 뒤 저장하면 공유됩니다.' : '아직 저장한 공유 예산이 없습니다. 전년도 항목을 불러오거나 직접 추가하세요.'}</p>
       ) : <>
       {/* 차트 영역 (플랫 스타일 Pie Chart) */}
       <div className="bg-white pt-4 pb-2 rounded-2xl shadow-sm border border-gray-50 mb-4 h-64 relative overflow-hidden">

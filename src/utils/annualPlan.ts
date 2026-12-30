@@ -37,16 +37,8 @@ export function parsePlan(year: number, raw: string): BudgetPlan {
   return { items, revision: plan.revision };
 }
 
-export function readPlan(year: number): BudgetPlan {
+// Read-only migration path for plans saved before shared storage.
+export function readLegacyPlan(year: number): BudgetPlan {
   const raw = localStorage.getItem(planKey(year));
   return raw === null ? { items: [], revision: 0 } : parsePlan(year, raw);
-}
-
-export function savePlan(year: number, plan: BudgetPlan) {
-  if (plan.revision !== readPlan(year).revision) throw new Error('PLAN_CONFLICT');
-  const revision = plan.revision + 1;
-  const raw = serializePlan(year, { ...plan, revision });
-  parsePlan(year, raw);
-  localStorage.setItem(planKey(year), raw);
-  return revision;
 }

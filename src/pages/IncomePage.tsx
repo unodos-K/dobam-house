@@ -179,11 +179,16 @@ export default function IncomePage() {
             date: oneClickDate,
             category: categoryName,
             memo: '정기 예산 원클릭'
-          });
+          }, targetBudgets);
           await refreshData();
           showToast(`${budgetMonth}월 ${categoryName} 예산 입금이 완료되었습니다.`);
-        } catch {
-          showToast('등록 중 오류가 발생했습니다.');
+        } catch (error) {
+          if (error instanceof Error && error.message === 'PLAN_CHANGED') {
+            await loadData();
+            showToast('예산이 변경됐습니다. 금액을 다시 확인해 주세요.');
+          } else {
+            showToast('등록 중 오류가 발생했습니다.');
+          }
         } finally {
           setLoading(false);
         }
@@ -321,7 +326,7 @@ export default function IncomePage() {
               />
             </div>
             <p className="text-[12px] text-gray-500 mb-4 leading-relaxed">
-              {budgets.length ? '선택한 월의 정기 예산을 수입으로 등록합니다.' : `${year}년 예산이 이 기기에 없습니다. 예산 탭에서 편성하거나 파일을 불러오세요.`}
+              {budgets.length ? '선택한 월의 정기 예산을 수입으로 등록합니다.' : `${year}년 예산이 없습니다. 예산 탭에서 공유 예산을 편성해 주세요.`}
             </p>
             <div className="grid grid-cols-3 gap-2">
               {BUDGET_CATEGORIES.map(cat => {

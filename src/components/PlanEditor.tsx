@@ -1,21 +1,23 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { getBudgets } from '../services/api';
-import { planCategories, savePlan, parsePlan, type BudgetPlan } from '../utils/annualPlan';
+import { saveSharedPlan } from '../services/sharedPlans';
+import { planCategories, parsePlan, type BudgetPlan } from '../utils/annualPlan';
 import { normalizeCategoryLabel } from '../utils/categoryLabels';
 import type { Budget } from '../types';
 
 interface Props {
   year: number;
   plan: BudgetPlan;
+  legacy: Budget[];
   onSaved: () => void;
   onCancel: () => void;
 }
 
 const total = (items: Budget[]) => items.reduce((sum, item) => sum + item.amount, 0);
 
-export default function PlanEditor({ year, plan, onSaved, onCancel }: Props) {
-  const [items, setItems] = useState(plan.items);
+export default function PlanEditor({ year, plan, legacy, onSaved, onCancel }: Props) {
+  const [items, setItems] = useState(plan.revision ? plan.items : legacy);
   const [previous, setPrevious] = useState<Budget[]>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -47,7 +49,7 @@ export default function PlanEditor({ year, plan, onSaved, onCancel }: Props) {
     }
   };
 
-  const save = () => {
+  const save = async () => {
     if (saving) return;
     const rows = items.map(row => ({ ...row, subCategory: normalizeCategoryLabel(row.subCategory) }));
     if (!rows.length || rows.some(row => !row.subCategory || row.amount > 2147483647)) {
@@ -59,12 +61,12 @@ export default function PlanEditor({ year, plan, onSaved, onCancel }: Props) {
     setSaving(true);
     setError('');
     try {
-      savePlan(year, { items: rows, revision: plan.revision });
+      await saveSharedPlan(year, { items: rows, revision: plan.revision });
       onSaved();
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
-      setError(code === 'PLAN_CONFLICT' ? '다른 탭에서 먼저 저장했습니다. 새로고침 후 다시 편집해 주세요.'
-        : '저장하지 못했습니다. 항목 수(최대 200개)와 브라우저 저장 공간을 확인해 주세요.');
+      setError(code === 'PLAN_CONFLICT' ? '다른 기기에서 예산이 변경됐습니다. 취소를 누르면 최신 예산을 불러옵니다.'
+        : '저장 여부를 확인하지 못했습니다. 네트워크 연결과 항목 수(최대 200개)를 확인해 주세요.');
       setSaving(false);
     }
   };
@@ -87,6 +89,15 @@ export default function PlanEditor({ year, plan, onSaved, onCancel }: Props) {
           className="w-full rounded-xl border border-primary bg-white p-3 text-sm font-bold text-primary disabled:opacity-40">
           {year - 1}년 예산 불러오기
         </button>
+        {legacy.length > 0 && (plan.revision ? (
+          <button type="button" className="w-full rounded-xl border bg-white p-3 text-sm font-bold"
+            onClick={() => {
+              if (window.confirm('이 기기에 남은 이전 예산을 불러오시겠습니까? 저장하면 공유 예산이 변경됩니다.')) {
+                setItems(legacy);
+                setError('');
+              }
+            }}>이 기기의 이전 예산 불러오기</button>
+        ) : <p className="text-sm text-primary">이 기기에 저장한 예산을 불러왔습니다. 검토 후 저장하면 두 기기에서 함께 사용할 수 있습니다.</p>)}
         <label className="block cursor-pointer rounded-xl border bg-white p-3 text-center text-sm font-bold">
           예산 파일 불러오기
           <input type="file" accept=".json,application/json" className="sr-only"
@@ -120,7 +131,7 @@ export default function PlanEditor({ year, plan, onSaved, onCancel }: Props) {
             </button>
           </section>
         ))}
-        <p className="text-xs leading-relaxed text-gray-600">예산은 이 브라우저에만 저장됩니다. 기기 변경이나 사이트 데이터 삭제 전에 예산 파일을 내보내세요.</p>
+        <p className="text-xs leading-relaxed text-gray-600">저장하면 두 기기에서 같은 예산을 사용합니다. 항목 이름에 계좌번호 등 민감한 정보를 입력하지 마세요.</p>
         {error && <p role="alert" className="text-sm font-bold text-red-600">{error}</p>}
         <button className="w-full rounded-xl bg-primary p-4 font-bold text-white" onClick={save}>
           {saving ? '저장 중…' : `${year}년 예산 저장`}
