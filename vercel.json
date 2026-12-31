@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    { "path": "/api/db-health", "schedule": "0 0 * * *" }
+  ],
+  "functions": {
+    "api/db-health.ts": { "includeFiles": ".env", "maxDuration": 30 }
+  }
+}
